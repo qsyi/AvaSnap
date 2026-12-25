@@ -20,11 +20,6 @@ public enum DecalShape
 /// (箱の端から端までに対する%。100 を超えると反対の端でも消えきらない)。</summary>
 public sealed record DecalFade(double Angle = 0, double Width = 100);
 
-/// <summary>角度と幅の2つを数値で決められる種類の、つまみの見せ方。</summary>
-public sealed record DecalPairSpec(
-    string AngleLabel, string AngleTip, double AngleMax,
-    string WidthLabel, string WidthTip, double WidthMin, double WidthMax);
-
 /// <summary>1種類ぶんの追加時の既定値と、編集パネルの見せ方。
 /// <paramref name="WidthFraction"/>/<paramref name="HeightFraction"/> はキャンバスに対する割合
 /// (<paramref name="Square"/> なら短辺に対する割合の正方形)。<paramref name="Amount"/> は
@@ -43,12 +38,9 @@ public sealed record DecalShapeSpec(
     public bool HasName => Sample is { Name.Length: > 0 };
     public bool HasTail => Shape == DecalShape.SpeechBubble;
     public DecalFade? Fade => Shape == DecalShape.HalftoneFade ? new DecalFade() : null;
-    public DecalPairSpec? Pair => Shape switch
-    {
-        DecalShape.SpeechBubble => new("しっぽの角度", "しっぽが吹き出しの外周のどこに付くか(上が0、時計回り)", 360, "しっぽの幅", "しっぽの付け根の幅", 5, 100),
-        DecalShape.HalftoneFade => new("網点の角度", "点が消えていく向き(上が0、時計回り)", 360, "網点の幅", "点が消えていくグラデーションの幅", 10, 200),
-        _ => null,
-    };
+    public DecalStyle Style => new(Corner: Shape == DecalShape.Box ? 12 : 0);
+    /// <summary>端まで描き切る種類。ぼかしても箱の縁が薄くならないようにする。</summary>
+    public bool FillsBox => Shape is DecalShape.HalftoneFade or DecalShape.Sunburst or DecalShape.NovelPlain;
 }
 
 /// <summary>枠線以外の図形デカールを CPU だけで描く(WPF を使わないのでどのスレッドからでも
@@ -97,7 +89,7 @@ public static class DecalShapes
     private readonly record struct Px(double R, double G, double B, double A);
 
     /// <summary>枠線(<see cref="ShapeRasterizer.RasterizeFrame"/>)以外を描く。</summary>
-    internal static ImageAdjustment.PixelBuffer Render(DecalShape shape, int width, int height, Color color, double amount, DecalFade? fade = null)
+    internal static ImageAdjustment.PixelBuffer Render(DecalShape shape, int width, int height, Color color, double amount, DecalFade? fade, DecalStyle style)
     {
         double s = Math.Min(width, height);
         double w = width / s, h = height / s; // 短辺 = 1 の座標
@@ -106,11 +98,11 @@ public static class DecalShapes
 
         Func<double, double, Px> paint = shape switch
         {
-            DecalShape.HoloHeart or DecalShape.HoloStar or DecalShape.HoloSparkle => HoloSticker(shape, w, h, aa, r, g, b, amount / 100),
-            DecalShape.Tape => Tape(w, h, aa, r, g, b, amount / 100),
+            DecalShape.HoloHeart or DecalShape.HoloStar or DecalShape.HoloSparkle => HoloSticker(shape, w, h, aa, r, g, b, amount / 100, style),
+            DecalShape.Tape => Tape(w, h, aa, r, g, b, amount / 100, style.PatternAngle),
             DecalShape.HalftoneFade => HalftoneFade(w, h, aa, r, g, b, amount / 100, fade ?? new DecalFade()),
-            DecalShape.Sunburst => Sunburst(w, h, aa, r, g, b, amount / 100),
-            _ => SolidShape(shape, w, h, aa, r, g, b, amount / 100),
+            DecalShape.Sunburst => Sunburst(w, h, aa, r, g, b, amount / 100, style),
+            _ => SolidShape(shape, w, h, aa, r, g, b, amount / 100, style),
         };
 
         int stride = width * 4;
@@ -133,12 +125,13 @@ public static class DecalShapes
 
     // ---- ホロシール: 白フチ + 虹色の箔 ----
 
-    private static Func<double, double, Px> HoloSticker(DecalShape shape, double w, double h, double aa, double r, double g, double b, double fine)
+    private static Func<double, double, Px> HoloSticker(DecalShape shape, double w, double h, double aa, double r, double g, double b, double fine, DecalStyle style)
     {
         // 尖った形は外側へ一定幅ふくらませて角を丸め、白フチが角でも途切れないようにする。
         double rounding = shape == DecalShape.HoloHeart ? 0 : 0.045;
-        var Sdf = OutlineDistance(shape, w, h);
-        const double border = 0.035;
+        var Sdf = OutlineDistance(shape, w, h, style);
+        double border = style.Border / 100;
+        double vivid = Math.Clamp(style.Rainbow, 0, 100) / 50;
 
         double bands = 0.6 + fine * 5;
         return (x, y) =>
@@ -159,6 +152,7 @@ public static class DecalShapes
             double fb = 0.5 + 0.5 * Math.Cos(Math.Tau * (phase + 0.67));
             // パステルに寄せる(原色のままだと安い虹に見える)。
             fr = 0.60 + 0.40 * fr; fg = 0.62 + 0.36 * fg; fb = 0.74 + 0.26 * fb;
+            fr = 0.80 + (fr - 0.80) * vivid; fg = 0.80 + (fg - 0.80) * vivid; fb = 0.87 + (fb - 0.87) * vivid;
 
             // 箔の照り: 斜めの明るい筋 + 縁の立ち上がり。
             double sheen = Math.Pow(0.5 + 0.5 * Math.Cos(Math.Tau * ((cx - cy * 0.55) * 1.7 + warp * 0.5 + 0.12)), 16);
@@ -179,10 +173,12 @@ public static class DecalShapes
 
     // ---- 単色の図形: 線の太さ 100% で塗りつぶし、それ未満は輪郭だけ ----
 
-    private static Func<double, double, Px> SolidShape(DecalShape shape, double w, double h, double aa, double r, double g, double b, double line)
+    private static Func<double, double, Px> SolidShape(DecalShape shape, double w, double h, double aa, double r, double g, double b, double line, DecalStyle style)
     {
         double rounding = shape is DecalShape.Star or DecalShape.Sparkle ? 0.045 : shape == DecalShape.Triangle ? 0.06 : 0;
-        var outline = shape is DecalShape.Moon or DecalShape.Circle or DecalShape.Box ? null : OutlineDistance(shape, w, h);
+        var outline = shape is DecalShape.Moon or DecalShape.Circle or DecalShape.Box ? null : OutlineDistance(shape, w, h, style);
+        double corner = Math.Clamp(style.Corner, 0, 100) / 200;
+        var bite = MoonBite(style.Phase);
 
         double Inside(double x, double y)
         {
@@ -192,11 +188,10 @@ public static class DecalShapes
             {
                 case DecalShape.Moon: // 円から、ずらした円をくり抜く
                     double mx = cx / w, my = cy / h;
-                    return Math.Min(0.48 - Math.Sqrt(mx * mx + my * my), Math.Sqrt((mx - 0.20) * (mx - 0.20) + (my + 0.10) * (my + 0.10)) - 0.38);
+                    return Math.Min(0.48 - Math.Sqrt(mx * mx + my * my), Math.Sqrt((mx - bite.X) * (mx - bite.X) + (my - bite.Y) * (my - bite.Y)) - bite.Radius);
                 case DecalShape.Circle:
                     return Ellipse(cx, cy, w / 2 - aa, h / 2 - aa);
-                default: // 角を少し丸めた四角
-                    const double corner = 0.06;
+                default: // 角を丸めた四角
                     double qx = Math.Abs(cx) - (w / 2 - aa) + corner, qy = Math.Abs(cy) - (h / 2 - aa) + corner;
                     double outside = Math.Sqrt(Math.Max(qx, 0) * Math.Max(qx, 0) + Math.Max(qy, 0) * Math.Max(qy, 0));
                     return corner - outside - Math.Min(Math.Max(qx, qy), 0);
@@ -228,6 +223,19 @@ public static class DecalShapes
         };
     }
 
+    /// <summary>月をくり抜く円。0 = 細い三日月、40 = 標準、100 = くり抜かない(満月)。</summary>
+    private static (double X, double Y, double Radius) MoonBite(double phase)
+    {
+        phase = Math.Clamp(phase, 0, 100);
+        if (phase < 40)
+        {
+            double t = phase / 40;
+            return (0.063 + (0.20 - 0.063) * t, -0.031 + (-0.10 + 0.031) * t, 0.44 + (0.38 - 0.44) * t);
+        }
+        double k = 1 + (phase - 40) / 60 * 2.9;
+        return (0.20 * k, -0.10 * k, 0.38);
+    }
+
     /// <summary>楕円の縁までのおよその距離(内側が正)。</summary>
     private static double Ellipse(double x, double y, double rx, double ry)
     {
@@ -238,10 +246,10 @@ public static class DecalShapes
     }
 
     /// <summary>輪郭までの符号付き距離(内側が正、短辺 = 1)を返す関数を作る。</summary>
-    private static Func<double, double, double> OutlineDistance(DecalShape shape, double w, double h)
+    private static Func<double, double, double> OutlineDistance(DecalShape shape, double w, double h, DecalStyle style)
     {
         const int grid = 384;
-        float[] field = BuildDistanceField(Outline(shape), grid);
+        float[] field = BuildDistanceField(Outline(shape, style), grid);
         double Sdf(double x, double y)
         {
             double fx = Math.Clamp(x / w * grid - 0.5, 0, grid - 1.001), fy = Math.Clamp(y / h * grid - 0.5, 0, grid - 1.001);
@@ -255,10 +263,15 @@ public static class DecalShapes
     }
 
     /// <summary>図形の輪郭(0..1 の正方形内。シールは白フチを含む外形)。</summary>
-    private static Point[] Outline(DecalShape shape)
+    private static Point[] Outline(DecalShape shape, DecalStyle style)
     {
         var pts = new List<Point>();
-        const int n = 180;
+        int points = (int)Math.Clamp(style.Points, 3, 12);
+        double sharp = Math.Clamp(style.Sharpness, 0, 100) / 50; // 1 = 標準
+        // 頂点がちょうど標本点に乗る数にする(ずれると先が欠ける)。
+        int n = shape is DecalShape.Star or DecalShape.HoloStar or DecalShape.Flower ? 36 * points : 180;
+        // 角が奇数だと上に寄って見えるぶんを下げる。
+        double drop = points % 2 == 0 ? 0 : (1 - Math.Cos(Math.PI / points)) / (1 - Math.Cos(Math.PI / 5));
         for (int i = 0; i < n; i++)
         {
             double t = Math.Tau * i / n;
@@ -271,9 +284,9 @@ public static class DecalShapes
             }
             else if (shape == DecalShape.Flower)
             {
-                double petal = 0.56 + 0.44 * Math.Pow(Math.Abs(Math.Cos(2.5 * t)), 0.75);
+                double petal = 0.56 + 0.44 * Math.Pow(Math.Abs(Math.Cos(points / 2.0 * t)), 0.75);
                 px = Math.Sin(t) * petal;
-                py = -Math.Cos(t) * petal + 0.05;
+                py = -Math.Cos(t) * petal + 0.05 * drop;
             }
             else if (shape == DecalShape.Triangle)
             {
@@ -288,12 +301,14 @@ public static class DecalShapes
             else if (shape is DecalShape.HoloStar or DecalShape.Star)
             {
                 // 直線の星形。角の丸みは距離場の Rounding で付ける。
-                double seg = 10.0 * i / n;
+                double flat = 0.90 * Math.Cos(Math.PI / points); // これより外は多角形になる
+                double inner = sharp <= 1 ? flat + (0.44 - flat) * sharp : 0.44 + (0.14 - 0.44) * (sharp - 1);
+                double seg = 2.0 * points * i / n;
                 int k = (int)seg;
                 (double X, double Y) Corner(int c)
                 {
-                    double angle = Math.Tau * c / 10, radius = c % 2 == 0 ? 0.90 : 0.44;
-                    return (Math.Sin(angle) * radius, -Math.Cos(angle) * radius + 0.06);
+                    double angle = Math.Tau * c / (2 * points), radius = c % 2 == 0 ? 0.90 : inner;
+                    return (Math.Sin(angle) * radius, -Math.Cos(angle) * radius + 0.06 * drop);
                 }
                 var (ax, ay) = Corner(k);
                 var (bx, by) = Corner(k + 1);
@@ -304,8 +319,9 @@ public static class DecalShapes
             {
                 // 内側へ反った4つ角のきらめき。
                 double c = Math.Cos(t), sn = Math.Sin(t);
-                px = Math.Sign(sn) * Math.Pow(Math.Abs(sn), 3.4) * 0.90;
-                py = -Math.Sign(c) * Math.Pow(Math.Abs(c), 3.4) * 0.90;
+                double bend = sharp <= 1 ? 2 + 1.4 * sharp : 3.4 + 3.6 * (sharp - 1);
+                px = Math.Sign(sn) * Math.Pow(Math.Abs(sn), bend) * 0.90;
+                py = -Math.Sign(c) * Math.Pow(Math.Abs(c), bend) * 0.90;
             }
             pts.Add(new Point(0.5 + px * 0.47, 0.5 + py * 0.47));
         }
@@ -341,10 +357,11 @@ public static class DecalShapes
 
     // ---- マスキングテープ: 半透明 + 斜め縞 + ギザギザに切れた両端 ----
 
-    private static Func<double, double, Px> Tape(double w, double h, double aa, double r, double g, double b, double pattern)
+    private static Func<double, double, Px> Tape(double w, double h, double aa, double r, double g, double b, double pattern, double angle)
     {
         const double tooth = 0.13;  // ギザギザの間隔(短辺比)
         const double depth = 0.055; // ギザギザの深さ
+        double alongX = Math.Sqrt(2) * Math.Cos(angle * Math.PI / 180), alongY = Math.Sqrt(2) * Math.Sin(angle * Math.PI / 180);
         return (x, y) =>
         {
             double zigL = depth * Math.Abs(((y / tooth) % 1) * 2 - 1);
@@ -354,7 +371,8 @@ public static class DecalShapes
             if (cover <= 0) return default;
 
             double period = 0.12 + pattern * 0.9;
-            double v = ((x + y) / period) % 1;
+            double v = (x * alongX + y * alongY) / period;
+            v -= Math.Floor(v);
             double soft = aa * 1.4 / period;
             double stripe = Smooth(0, soft, v) * (1 - Smooth(0.5, 0.5 + soft, v));
 
@@ -398,9 +416,10 @@ public static class DecalShapes
 
     // ---- 放射線: 中央を空けて外へ広がる光芒 ----
 
-    private static Func<double, double, Px> Sunburst(double w, double h, double aa, double r, double g, double b, double duty)
+    private static Func<double, double, Px> Sunburst(double w, double h, double aa, double r, double g, double b, double duty, DecalStyle style)
     {
-        const int rays = 28;
+        int rays = (int)Math.Clamp(style.Rays, 3, 200);
+        double hole = Math.Clamp(style.Hole, 0, 100) * 0.006, uneven = 0.10 * Math.Min(1, style.Hole / 40);
         return (x, y) =>
         {
             double dx = x - w / 2, dy = y - h / 2;
@@ -412,7 +431,7 @@ public static class DecalShapes
             double width = duty * (0.65 + 0.7 * Hash(k % rays, 3, 9));
             double off = Math.Abs(t - k - 0.5) * Math.Tau / rays * d; // 光芒の中心からの距離
             double cover = Edge(Math.Min(width, 0.96) * 0.5 * Math.Tau / rays * d - off, aa);
-            double start = 0.24 + 0.10 * Hash(k % rays, 5, 9);
+            double start = hole + uneven * Hash(k % rays, 5, 9);
             return new Px(r, g, b, cover * Smooth(start, start + 0.16, d));
         };
     }

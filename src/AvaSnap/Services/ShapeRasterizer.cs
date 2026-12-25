@@ -28,10 +28,10 @@ public static class ShapeRasterizer
     private const int MaxPaintedPreviewDimension = 1100;
 
     /// <summary><paramref name="shape"/> を描く。枠線と文字は UI スレッドから呼ぶこと。</summary>
-    public static ImageAdjustment.PixelBuffer Rasterize(DecalShape shape, int width, int height, Color color, double amount, DecalText? text = null, DecalFade? fade = null) =>
-        shape == DecalShape.Frame ? RasterizeFrame(width, height, color, amount)
+    public static ImageAdjustment.PixelBuffer Rasterize(DecalShape shape, int width, int height, Color color, double amount, DecalText? text = null, DecalFade? fade = null, DecalStyle? style = null) =>
+        shape == DecalShape.Frame ? RasterizeFrame(width, height, color, amount, style?.Corner ?? 0)
             : text is not null ? DecalTextRenderer.Render(shape, Math.Clamp(width, 2, 4096), Math.Clamp(height, 2, 4096), color, amount, text)
-            : DecalShapes.Render(shape, Math.Clamp(width, 2, 4096), Math.Clamp(height, 2, 4096), color, amount, fade);
+            : DecalShapes.Render(shape, Math.Clamp(width, 2, 4096), Math.Clamp(height, 2, 4096), color, amount, fade, style ?? DecalShapes.Spec(shape).Style);
 
     /// <summary>デカールの表示サイズ(写真ピクセル空間の幅/高さ)から、
     /// 焼き上げるバッファの解像度を決める。長辺を <see cref="MaxRasterDimension"/>
@@ -50,7 +50,7 @@ public static class ShapeRasterizer
     /// バッファへ枠線を描く。線幅は短辺に対する <paramref name="strokePercent"/>
     /// パーセント(拡縮しても見た目の細さが一定になるよう、レンダー解像度が
     /// 確定したこの時点で実ピクセルへ変換する)。</summary>
-    public static ImageAdjustment.PixelBuffer RasterizeFrame(int width, int height, Color color, double strokePercent)
+    public static ImageAdjustment.PixelBuffer RasterizeFrame(int width, int height, Color color, double strokePercent, double corner = 0)
     {
         width = Math.Clamp(width, 2, 4096);
         height = Math.Clamp(height, 2, 4096);
@@ -63,10 +63,23 @@ public static class ShapeRasterizer
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            var pen = new Pen(fill, stroke);
-            pen.Freeze();
-            double inset = stroke / 2.0; // 線の外縁をバッファの端(0 と width/height)にそろえる
-            dc.DrawRectangle(null, pen, new Rect(inset, inset, width - stroke, height - stroke));
+            if (corner > 0)
+            {
+                // 外側と内側を別の丸みで抜く(線が太くても外側の角が丸いまま残る)。
+                double radius = shorter * Math.Min(corner, 100) / 200, inner = Math.Max(0, radius - stroke);
+                var ring = new GeometryGroup { FillRule = FillRule.EvenOdd };
+                ring.Children.Add(new RectangleGeometry(new Rect(0, 0, width, height), radius, radius));
+                if (shorter > 2 * stroke)
+                    ring.Children.Add(new RectangleGeometry(new Rect(stroke, stroke, width - 2 * stroke, height - 2 * stroke), inner, inner));
+                dc.DrawGeometry(fill, null, ring);
+            }
+            else
+            {
+                var pen = new Pen(fill, stroke);
+                pen.Freeze();
+                double inset = stroke / 2.0; // 線の外縁をバッファの端(0 と width/height)にそろえる
+                dc.DrawRectangle(null, pen, new Rect(inset, inset, width - stroke, height - stroke));
+            }
         }
 
         var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);

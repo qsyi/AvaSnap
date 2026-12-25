@@ -75,7 +75,8 @@ public sealed record DecalDto(
     double X, double Y, double Width, double Height, double Rotation,
     bool IsFrame, byte ColorR, byte ColorG, byte ColorB, double StrokePercent,
     double Opacity,
-    DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null);
+    DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null,
+    DecalStyle? Style = null, DecalEffects? Effects = null);
 
 /// <summary>一覧表示用のプロジェクトの要約(パス・名前・更新時刻・プレビュー JPEG バイト列)。</summary>
 public sealed record ProjectInfo(string Path, string Name, DateTime ModifiedUtc, byte[]? PreviewJpeg);

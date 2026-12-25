@@ -84,13 +84,13 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ToolTip">
                         <Grid Margin="4">
-                            <Rectangle Width="12" Height="12" Fill="{DynamicResource PrimaryBrush}"
+                            <Rectangle x:Name="Tail" Width="12" Height="12" Fill="{DynamicResource PrimaryBrush}"
                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14,1,0,0">
                                 <Rectangle.RenderTransform>
                                     <RotateTransform Angle="45" CenterX="6" CenterY="6" />
                                 </Rectangle.RenderTransform>
                             </Rectangle>
-                            <Border Background="{DynamicResource PrimaryBrush}" CornerRadius="10" Padding="11,8" MaxWidth="240" Margin="0,6,0,0">
+                            <Border x:Name="Body" Background="{DynamicResource PrimaryBrush}" CornerRadius="10" Padding="11,8" MaxWidth="240" Margin="0,6,0,0">
                                 <!-- ContentPresenter ではなく Content にバインドした
                                      素の TextBlock: ここの ToolTip はすべて文字列
                                      (ToolTip="...")なので常にテキストがあり、
@@ -100,6 +100,15 @@
                                            FontSize="13.5" TextWrapping="Wrap" />
                             </Border>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <!-- 左に出すとき(目次)は、しっぽを右の真ん中に付けて対象を指す。 -->
+                            <Trigger Property="Placement" Value="Left">
+                                <Setter TargetName="Tail" Property="HorizontalAlignment" Value="Right" />
+                                <Setter TargetName="Tail" Property="VerticalAlignment" Value="Center" />
+                                <Setter TargetName="Tail" Property="Margin" Value="0,0,1,0" />
+                                <Setter TargetName="Body" Property="Margin" Value="0,0,6,0" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -148,6 +157,74 @@
                     <Setter Property="Opacity" Value="0.5" />
                 </Trigger>
             </Style.Triggers>
+        </Style>
+
+        <!-- 目次のアイコン。Content はアイコンの線(パス)、Tag="active" で今の項目。 -->
+        <Style x:Key="RailButton" TargetType="Button">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Margin" Value="0,3" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="ToolTipService.Placement" Value="Left" />
+            <Setter Property="ToolTipService.HorizontalOffset" Value="-6" />
+            <Setter Property="ToolTipService.VerticalOffset" Value="-3" /> <!-- 吹き出しとアイコンの中心の高さをそろえる -->
+            <Setter Property="ToolTipService.InitialShowDelay" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="9">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="2"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource HairlineBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <BooleanToVisibilityConverter x:Key="FoldVisibility" />
+        <!-- 折りたたみの見出し: 名前 + 開閉の矢印。 -->
+        <Style x:Key="FoldToggleButton" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border Background="Transparent" Padding="0,4,8,4">
+                            <StackPanel Orientation="Horizontal">
+                                <ContentPresenter VerticalAlignment="Center" />
+                                <Path x:Name="Arrow" Data="M0,0 L4,4 L8,0" Margin="8,1,0,0" VerticalAlignment="Center" StrokeThickness="1.6"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      RenderTransformOrigin="0.5,0.5" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Arrow" Property="RenderTransform">
+                                    <Setter.Value><ScaleTransform ScaleY="-1" /></Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <!-- アバタールックと写真ルックを連動させるかのトグル: 既定はオフ(独立)。
@@ -1662,7 +1739,8 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="3*" MinWidth="300" />
                 <ColumnDefinition Width="6" />
-                <ColumnDefinition Width="2*" MinWidth="440" />
+                <!-- 左端の 52px は目次。カードはこれ以上狭めるとスライダーが潰れるので、そのぶん広く取ってある。 -->
+                <ColumnDefinition Width="2.3*" MinWidth="492" />
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="16,14,16,8">
@@ -2455,8 +2533,10 @@
                      最小化ボタンの行にそろう(ナビ行はプレビュー列しか占めない)。 -->
                 <GridSplitter Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Style="{StaticResource PreviewCardsSplitter}" />
 
-                <ScrollViewer x:Name="CompositeCardsScrollViewer" Grid.Row="0" Grid.RowSpan="2" Grid.Column="2" Margin="0,14,16,14" VerticalScrollBarVisibility="Auto">
-                <Grid>
+                <ScrollViewer x:Name="CompositeCardsScrollViewer" Grid.Row="0" Grid.RowSpan="2" Grid.Column="2" Margin="52,14,12,14" VerticalScrollBarVisibility="Hidden"
+                              ScrollChanged="CompositeCards_ScrollChanged" PreviewMouseWheel="CompositeCards_PreviewMouseWheel"
+                              PreviewKeyDown="CompositeCards_PreviewKeyDown">
+                <Grid x:Name="CardsGrid">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="12" />
@@ -2473,7 +2553,7 @@
                     <!-- 両列は独立して積むのではなく共有行(ローダー / ルック / 3枚目)を
                          使うので、行ごとにそろえたいルックカードのスライダーが、
                          2つのローダーカードの高さに関わらず同じ高さから始まる。 -->
-                    <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}" Padding="12" Margin="0,0,0,8">
+                    <Border x:Name="AvatarImageCard" Grid.Row="0" Grid.Column="0" Style="{StaticResource Card}" Padding="12" Margin="0,0,0,8">
                         <StackPanel>
                             <TextBlock Text="アバター画像" Style="{StaticResource SectionHeader}" />
                             <Button x:Name="CompositeLoadImageButton" Style="{StaticResource PillButton}"
@@ -3056,7 +3136,7 @@
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="0" Grid.Column="2" Style="{StaticResource Card}" Padding="12" Margin="0,0,0,8">
+                    <Border x:Name="PhotoImageCard" Grid.Row="0" Grid.Column="2" Style="{StaticResource Card}" Padding="12" Margin="0,0,0,8">
                         <StackPanel>
                             <TextBlock Text="背景写真" Style="{StaticResource SectionHeader}" />
                             <Button x:Name="PickPhotoButton" Style="{StaticResource PillButton}"
@@ -3635,7 +3715,7 @@
                          on the page by far, so splitting them into 2
                          side-by-side sub-columns needed the extra width this
                          row's other column freed up. -->
-                    <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource Card}" Padding="12">
+                    <Border x:Name="FinishCard" Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource Card}" Padding="12">
                         <StackPanel>
                             <TextBlock Text="仕上げエフェクト" Style="{StaticResource SectionHeader}" />
 
@@ -4195,7 +4275,7 @@
                                  深度を推定し、ピント面から外れた画素をぼかす。深度は「深度を計算」で
                                  明示的に更新(自動再計算はしない)。深度マップは .avasnap に保存しない。 -->
                             <Border BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="0,0,0,1" Margin="0,14,0,10" />
-                            <Grid Margin="0,0,0,6">
+                            <Grid x:Name="DepthSection" Margin="0,0,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
@@ -4293,7 +4373,7 @@
                          並び順=描画順(右ほど手前)。中の「アバター」マーカーは
                          削除できない固定エントリで、これより左のデカールは
                          アバターの後ろに、右は前に合成される。 -->
-                    <Border Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource Card}" Padding="12">
+                    <Border x:Name="DecalCard" Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource Card}" Padding="12">
                         <StackPanel>
                             <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
@@ -4497,33 +4577,15 @@
                                     <TextBlock Grid.Column="2" Text="%" Style="{StaticResource SliderRowLabel}" Width="Auto"
                                                VerticalAlignment="Center" Margin="6,0,0,0" />
                                 </Grid>
-                                <!-- 角度と幅を決められる種類(吹き出し・網点)だけに出す(UpdateDecalPairRows)。 -->
-                                <StackPanel x:Name="DecalPairRows" Visibility="Collapsed" Margin="0,6,0,4">
-                                    <Grid Margin="0,0,0,6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="18" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Name="DecalAngleLabel" Style="{StaticResource SliderRowLabel}" Width="78" />
-                                        <Slider Grid.Column="1" x:Name="DecalAngleSlider" Margin="8,0,0,0" Minimum="0" Maximum="360" VerticalAlignment="Center"
-                                                PreviewMouseLeftButtonDown="PhotoColorSliderMouseDown" PreviewMouseLeftButtonUp="PhotoColorSliderMouseUp"
-                                                ValueChanged="DecalPairSlider_ValueChanged" />
-                                        <TextBox Grid.Column="2" x:Name="DecalAngleBox" Style="{StaticResource SliderRowBox}" TextChanged="DecalPairBox_TextChanged"
-                                                 GotFocus="Field_GotFocus" LostFocus="DecalPairBox_LostFocus" />
-                                        <TextBlock Grid.Column="3" Text="°" Style="{StaticResource SliderRowLabel}" Width="Auto" Margin="6,0,0,0" />
-                                    </Grid>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="18" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Name="DecalWidthLabel" Style="{StaticResource SliderRowLabel}" Width="78" />
-                                        <Slider Grid.Column="1" x:Name="DecalWidthSlider" Margin="8,0,0,0" Minimum="0" Maximum="100" VerticalAlignment="Center"
-                                                PreviewMouseLeftButtonDown="PhotoColorSliderMouseDown" PreviewMouseLeftButtonUp="PhotoColorSliderMouseUp"
-                                                ValueChanged="DecalPairSlider_ValueChanged" />
-                                        <TextBox Grid.Column="2" x:Name="DecalWidthBox" Style="{StaticResource SliderRowBox}" TextChanged="DecalPairBox_TextChanged"
-                                                 GotFocus="Field_GotFocus" LostFocus="DecalPairBox_LostFocus" />
-                                        <TextBlock Grid.Column="3" Text="%" Style="{StaticResource SliderRowLabel}" Width="Auto" Margin="6,0,0,0" />
-                                    </Grid>
-                                </StackPanel>
+                                <!-- 種類ごとのつまみ。中身は UpdateDecalKnobRows が組む。 -->
+                                <StackPanel x:Name="DecalKnobRows" Margin="0,6,0,0" />
+                            </StackPanel>
+                            <!-- 全デカール共通(画像デカールも)。普段は閉じておく。中身は BuildDecalEffectRows が組む。 -->
+                            <StackPanel x:Name="DecalEffectsPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                                <ToggleButton x:Name="DecalEffectsToggle" Style="{StaticResource FoldToggleButton}" Content="効果"
+                                              Checked="DecalEffectsToggle_Changed" />
+                                <StackPanel x:Name="DecalEffectRows" Margin="0,6,0,0"
+                                            Visibility="{Binding IsChecked, ElementName=DecalEffectsToggle, Converter={StaticResource FoldVisibility}}" />
                             </StackPanel>
                             <TextBlock Text="右にあるほど手前に表示されます。ドラッグで並べ替え、「アバター」より左に動かすとアバターの後ろに配置されます。"
                                        FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
@@ -4665,8 +4727,37 @@
                          read), with zero visual content of its own. The
                          actual bar+icon are added to its AdornerLayer. -->
                     <Grid Grid.Row="1" Grid.Column="1" x:Name="LookLinkConnector" />
+
+                    <!-- 目次から飛んだ先を一瞬囲む枠(FlashRailSection)。Canvas の中なので配置に影響しない。 -->
+                    <Canvas Grid.RowSpan="5" Grid.ColumnSpan="3" IsHitTestVisible="False">
+                        <Border x:Name="RailFlash" Opacity="0" CornerRadius="14" BorderThickness="2" BorderBrush="{DynamicResource PrimaryBrush}" />
+                    </Canvas>
                 </Grid>
                 </ScrollViewer>
+
+                <!-- 目次: 各項目へ飛ぶアイコン。スクロールバーも兼ねる(ControlPanelWindow.SectionRail.cs)。アイコンは Lucide(ISC ライセンス)基調。 -->
+                <Border x:Name="SectionRail" Grid.Row="0" Grid.RowSpan="2" Grid.Column="2" Style="{StaticResource Card}" Padding="3" Margin="2,62,0,14"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" Cursor="Hand"
+                        PreviewMouseLeftButtonDown="SectionRail_PreviewMouseLeftButtonDown" PreviewMouseMove="SectionRail_PreviewMouseMove"
+                        PreviewMouseLeftButtonUp="SectionRail_PreviewMouseLeftButtonUp" LostMouseCapture="SectionRail_LostMouseCapture"
+                        MouseWheel="SectionRail_MouseWheel">
+                    <Grid>
+                    <StackPanel>
+                        <Button x:Name="RailImages" Style="{StaticResource RailButton}" Click="RailButton_Click" ToolTip="アバター画像・背景写真"
+                                AutomationProperties.Name="アバター画像・背景写真" Content="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2 M15 10a3 3 0 1 1-6 0a3 3 0 0 1 6 0 M17 21v-1a3 3 0 0 0-3-3h-4a3 3 0 0 0-3 3v1" />
+                        <Button x:Name="RailFinish" Style="{StaticResource RailButton}" Click="RailButton_Click" ToolTip="仕上げエフェクト"
+                                AutomationProperties.Name="仕上げエフェクト" Content="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12l6.5-2.5z M20 3v4 M22 5h-4" />
+                        <Button x:Name="RailDepth" Style="{StaticResource RailButton}" Click="RailButton_Click" ToolTip="被写界深度"
+                                AutomationProperties.Name="被写界深度" Content="M22 12a10 10 0 1 1-20 0a10 10 0 0 1 20 0 M14.3 8l5.7 9.9 M9.7 8h11.5 M7.4 12l5.7-9.9 M9.7 16L4 6.1 M14.3 16H2.8 M16.6 12l-5.7 9.9" />
+                        <Button x:Name="RailDecal" Style="{StaticResource RailButton}" Click="RailButton_Click" ToolTip="デカール"
+                                AutomationProperties.Name="デカール" Content="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5z M15 3v4a2 2 0 0 0 2 2h4 M8 13h.01 M16 13h.01 M10 16s.8 1 2 1 2-1 2-1" />
+                        <Button x:Name="RailMask" Style="{StaticResource RailButton}" Click="RailButton_Click" ToolTip="マスクレイヤー"
+                                AutomationProperties.Name="マスクレイヤー" Content="M18.4 2.6L14 7l3 3 4.4-4.4a2.1 2.1 0 0 0-3-3z M12.5 5.5l6 6 M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7" />
+                    </StackPanel>
+                    <!-- 今の位置。同じ並びの「色付き・白アイコン」を重ね、今の位置だけを切り抜いて見せる。 -->
+                    <Border x:Name="RailThumb" Background="{DynamicResource PrimaryBrush}" IsHitTestVisible="False" />
+                    </Grid>
+                </Border>
                 <!-- Pinned to the cards column's own top edge (a sibling
                      drawn AFTER the ScrollViewer, not inside it) so it stays
                      put regardless of scroll position instead of needing to
@@ -4680,7 +4771,7 @@
                      that method's own locked check, not touching this
                      element again. -->
                 <Border x:Name="SliderLockNotice" Grid.Row="0" Grid.Column="2"
-                        HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="16,14,16,0"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="62,14,16,0"
                         Background="{DynamicResource PrimaryTintBrush}" BorderBrush="{DynamicResource PrimaryBrush}"
                         BorderThickness="1" CornerRadius="8" Padding="10,7" Visibility="Collapsed" IsHitTestVisible="False">
                     <TextBlock x:Name="SliderLockNoticeText" Text="切り抜きモード・アバター配置モード中はスライダーを変更できません" FontSize="12"

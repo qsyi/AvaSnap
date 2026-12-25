@@ -445,7 +445,8 @@ public partial class ControlPanelWindow
                 ? new DecalDto(true, null, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 1)
                 : new DecalDto(false, l.IsFrame ? null : l.SourcePath,
                     l.X, l.Y, l.Width, l.Height, l.Rotation,
-                    l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent, l.Opacity, l.Shape, l.Text, l.Fade));
+                    l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent, l.Opacity, l.Shape, l.Text, l.Fade,
+                    l.IsFrame ? l.Style : null, l.Effects));
         }
         foreach (var (index, decal) in _missingDecals)
             dto.Decals.Insert(Math.Min(index, dto.Decals.Count), decal);
@@ -615,7 +616,8 @@ public partial class ControlPanelWindow
                 d.X, d.Y, d.Width, d.Height, d.Rotation,
                 d.IsFrame, d.ColorR, d.ColorG, d.ColorB, d.StrokePercent, d.Opacity,
                 d.SourcePath, d.Shape, DecalShapes.Spec(d.Shape).HasText ? d.Text ?? DecalShapes.Spec(d.Shape).Sample : null,
-                d.Fade ?? DecalShapes.Spec(d.Shape).Fade));
+                d.Fade ?? DecalShapes.Spec(d.Shape).Fade,
+                d.Style ?? DecalShapes.Spec(d.Shape).Style, d.Effects ?? DecalEffects.None));
         }
         return new EquatableArray<DecalEntrySnapshot>(list.ToArray());
     }

@@ -95,7 +95,7 @@ public partial class ControlPanelWindow
             : null;
         if (text is not null) (w, h, amount) = InitialTextLayout(spec, crop.Width, crop.Height, text);
         var (rw, rh) = ShapeRasterizer.RasterSizeFor(w, h, spec.Shape);
-        var pixels = ShapeRasterizer.Rasterize(spec.Shape, rw, rh, spec.Color, amount, text, spec.Fade);
+        var pixels = ShapeRasterizer.Rasterize(spec.Shape, rw, rh, spec.Color, amount, text, spec.Fade, spec.Style);
 
         var decal = new DecalLayer
         {
@@ -112,6 +112,7 @@ public partial class ControlPanelWindow
             ShapeStrokePercent = amount,
             Text = text,
             Fade = spec.Fade,
+            Style = spec.Style,
         };
         if (spec.HasTail)
         {
@@ -133,7 +134,7 @@ public partial class ControlPanelWindow
     {
         if (!decal.IsFrame) return;
         var (rw, rh) = ShapeRasterizer.RasterSizeFor(decal.Width, decal.Height, decal.Shape);
-        decal.Pixels = ShapeRasterizer.Rasterize(decal.Shape, rw, rh, decal.ShapeColor, decal.ShapeStrokePercent, decal.Text, decal.Fade);
+        decal.Pixels = ShapeRasterizer.Rasterize(decal.Shape, rw, rh, decal.ShapeColor, decal.ShapeStrokePercent, decal.Text, decal.Fade, decal.Style);
         decal.Thumbnail = MakeShapeThumbnail(decal.Pixels);
         RebuildDecalStrip();
         ScheduleCompositeRender();
@@ -167,6 +168,7 @@ public partial class ControlPanelWindow
         {
             DecalOpacityRow.Visibility = Visibility.Collapsed;
         }
+        UpdateDecalEffectRows();
 
         if (_isDecalPlacementModeActive && _placingDecal is { IsFrame: true } decal)
         {
@@ -182,7 +184,7 @@ public partial class ControlPanelWindow
             _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
             ShapeDecalColorSwatch.Background = new SolidColorBrush(decal.ShapeColor);
             UpdateDecalTextPanel(decal, spec);
-            UpdateDecalPairRows(decal, spec);
+            UpdateDecalKnobRows(decal);
             // 位置確定前に色/太さを触れるよう、パネルを表示したら見える位置まで
             // スクロールする(カード列のロックは解除済み。RefreshSliderLockState)。
             Dispatcher.BeginInvoke(new Action(() => ShapeDecalPanel.BringIntoView()),

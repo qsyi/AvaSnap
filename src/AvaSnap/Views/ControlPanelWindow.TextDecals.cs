@@ -98,73 +98,6 @@ public partial class ControlPanelWindow
         ChangeDecalText(t => t with { Name = DecalNameBox.Text });
     }
 
-    // ---- 角度と幅(DecalPairSpec: 吹き出しのしっぽ、網点のグラデーション)。スライダーと数値欄の
-    //      どちらから変えても、もう一方をそろえる。 ----
-
-    private void UpdateDecalPairRows(DecalLayer decal, DecalShapeSpec spec)
-    {
-        DecalPairRows.Visibility = spec.Pair is null ? Visibility.Collapsed : Visibility.Visible;
-        if (spec.Pair is not { } pair) return;
-        var (angle, width) = decal.Text is { } text ? (text.TailAngle, text.TailWidth) : (decal.Fade!.Angle, decal.Fade.Width);
-
-        _suppressEventsDepth++;
-        DecalAngleLabel.Text = pair.AngleLabel;
-        DecalAngleLabel.ToolTip = pair.AngleTip;
-        DecalWidthLabel.Text = pair.WidthLabel;
-        DecalWidthLabel.ToolTip = pair.WidthTip;
-        DecalAngleSlider.Maximum = pair.AngleMax;
-        DecalWidthSlider.Minimum = 0; // 種類を切り替えた直後に 最小 > 最大 にならないよう、先に広げる
-        DecalWidthSlider.Maximum = pair.WidthMax;
-        DecalWidthSlider.Minimum = pair.WidthMin;
-        DecalAngleSlider.Value = angle;
-        DecalWidthSlider.Value = width;
-        DecalAngleBox.Text = angle.ToString("0");
-        DecalWidthBox.Text = width.ToString("0");
-        _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
-    }
-
-    private void DecalPairSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_suppressEvents || _placingDecal is not { IsFrame: true } decal) return;
-        bool isAngle = sender == DecalAngleSlider;
-        double value = Math.Round(e.NewValue);
-        _suppressEventsDepth++;
-        (isAngle ? DecalAngleBox : DecalWidthBox).Text = value.ToString("0");
-        _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
-        ApplyDecalPair(decal, isAngle, value);
-    }
-
-    private void DecalPairBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_suppressEvents || _placingDecal is not { IsFrame: true } decal) return;
-        if (!double.TryParse(((TextBox)sender).Text, out double value) || !double.IsFinite(value)) return;
-        var slider = sender == DecalAngleBox ? DecalAngleSlider : DecalWidthSlider;
-        value = Math.Clamp(value, slider.Minimum, slider.Maximum);
-        _suppressEventsDepth++;
-        slider.Value = value;
-        _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
-        ApplyDecalPair(decal, slider == DecalAngleSlider, Math.Round(value));
-    }
-
-    /// <summary>入力を終えたら、範囲外や空の欄を実際に使われている値へ戻す。</summary>
-    private void DecalPairBox_LostFocus(object sender, RoutedEventArgs e)
-    {
-        Field_LostFocus(sender, e);
-        if (_placingDecal is { IsFrame: true } decal) UpdateDecalPairRows(decal, DecalShapes.Spec(decal.Shape));
-    }
-
-    private void ApplyDecalPair(DecalLayer decal, bool isAngle, double value)
-    {
-        if (decal.Text is not null)
-        {
-            ChangeDecalText(t => isAngle ? t with { TailAngle = value } : t with { TailWidth = value });
-            return;
-        }
-        if (decal.Fade is not { } fade) return;
-        decal.Fade = isAngle ? fade with { Angle = value } : fade with { Width = value };
-        RerasterizeShapeDecal(decal);
-    }
-
     /// <summary>配置中のデカールの文字設定を差し替えて描き直す。中身で大きさが決まる種類は、
     /// 文字(ボタン)の大きさと中心を保ったまま箱を合わせる。</summary>
     private void ChangeDecalText(Func<DecalText, DecalText> change)
@@ -180,6 +113,19 @@ public partial class ControlPanelWindow
             decal.Y += (decal.Height - h) / 2;
             decal.Width = w;
             decal.Height = h;
+        }
+        else if (decal.Shape == DecalShape.SpeechBubble && after.TailLength != before.TailLength)
+        {
+            // 本体と文字の大きさはそのままに、しっぽのぶんだけ箱を広げる。
+            var size = DecalTextRenderer.ResizeForTail(decal.Width, decal.Height, before, after);
+            decal.ShapeStrokePercent *= decal.Width / size.Width;
+            decal.X += (decal.Width - size.Width) / 2;
+            decal.Y += (decal.Height - size.Height) / 2;
+            decal.Width = size.Width;
+            decal.Height = size.Height;
+            _suppressEventsDepth++;
+            ShapeDecalStrokeSlider.Value = decal.ShapeStrokePercent;
+            _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
         }
         decal.Text = after;
         RerasterizeShapeDecal(decal);

@@ -25,7 +25,8 @@ public sealed record DecalEntrySnapshot(
     double X, double Y, double Width, double Height, double Rotation,
     bool IsFrame, byte ColorR, byte ColorG, byte ColorB, double StrokePercent,
     double Opacity,
-    string? SourcePath = null, DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null);
+    string? SourcePath = null, DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null,
+    DecalStyle? Style = null, DecalEffects? Effects = null);
 
 // ---- デカール: ステッカー的な追加画像 + 写真の縁取り用の枠線。位置/サイズ/回転は
 //      アバター配置モードと同じ移動+リサイズハンドル+回転ギズモ。レイヤー順は
@@ -54,6 +55,9 @@ public partial class ControlPanelWindow
         public DecalShape Shape; // IsFrame のときだけ意味を持つ
         public DecalText? Text; // セリフ系の図形だけが持つ
         public DecalFade? Fade; // 網点だけが持つ
+        public DecalStyle Style = new(); // 図形の細かい形と散らし方
+        public DecalParams Params => new(Text, Fade, Style);
+        public DecalEffects Effects = DecalEffects.None; // 影・フチなど。画像デカールにも効く
         /// <summary>キャンバスの外へ出さない図形(写真の縁取り)か。</summary>
         public bool StaysInCanvas => IsFrame && DecalShapes.Spec(Shape).StaysInCanvas;
         /// <summary>辺ハンドルで縦横を別々に伸ばせる図形か。</summary>
@@ -65,11 +69,7 @@ public partial class ControlPanelWindow
         // よる細い枠のボケ対策)。出力寸法 or 色/太さが変わればミスして焼き直す。
         // ドラッグ中は使わず Pixels を引き伸ばす(RenderTargetBitmap コスト回避)。
         public ImageAdjustment.PixelBuffer? FrameRenderCache;
-        public int FrameRenderCacheW, FrameRenderCacheH;
-        public System.Windows.Media.Color FrameRenderCacheColor;
-        public double FrameRenderCacheStroke;
-        public DecalText? FrameRenderCacheText;
-        public DecalFade? FrameRenderCacheFade;
+        public (int Width, int Height, System.Windows.Media.Color Color, double Stroke, DecalText? Text, DecalFade? Fade, DecalStyle Style) FrameRenderKey;
     }
 
     // null = 削除不可の「アバター」マーカー。これより前(手前=右に置く前)の
@@ -229,7 +229,7 @@ public partial class ControlPanelWindow
                 isShape ? null : l.Thumbnail,
                 l.X, l.Y, l.Width, l.Height, l.Rotation,
                 l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent,
-                l.Opacity, l.SourcePath, l.Shape, l.Text, l.Fade);
+                l.Opacity, l.SourcePath, l.Shape, l.Text, l.Fade, l.Style, l.Effects);
         }).ToArray());
 
     /// <summary>スナップショット1エントリから DecalLayer を再構築する。枠線は
@@ -242,7 +242,7 @@ public partial class ControlPanelWindow
         if (e.IsFrame)
         {
             var (rw, rh) = ShapeRasterizer.RasterSizeFor(e.Width, e.Height, e.Shape);
-            pixels = ShapeRasterizer.Rasterize(e.Shape, rw, rh, color, e.StrokePercent, e.Text, e.Fade);
+            pixels = ShapeRasterizer.Rasterize(e.Shape, rw, rh, color, e.StrokePercent, e.Text, e.Fade, e.Style);
             thumb = MakeShapeThumbnail(pixels);
         }
         else
@@ -260,6 +260,8 @@ public partial class ControlPanelWindow
             Shape = e.Shape,
             Text = e.Text,
             Fade = e.Fade,
+            Style = e.Style ?? new DecalStyle(),
+            Effects = e.Effects ?? DecalEffects.None,
             SourcePath = e.SourcePath, // 落とすと次の自動保存でデカールがプロジェクトから消える
             ShapeColor = color,
             ShapeStrokePercent = e.StrokePercent,
@@ -507,6 +509,7 @@ public partial class ControlPanelWindow
 
     private void UpdateDecalHandles()
     {
+        if (_placingDecal is { } rotating && _decalRotationRow is { } rotation) SyncDecalRow(rotation, rotating);
         if (!_isDecalPlacementModeActive || _placingDecal is not { } decal || _photoPixelBuffer is not { } photo
             || double.IsNaN(PreviewBorder.Width) || PreviewBorder.Width <= 0)
         {
@@ -883,7 +886,33 @@ public partial class ControlPanelWindow
     //      DecalLayer参照のままバックグラウンドへ渡すとレンダー中の値と
     //      競合し得る。 ----
 
-    private readonly record struct DecalRenderEntry(ImageAdjustment.PixelBuffer Pixels, double X, double Y, double Width, double Height, double Rotation, double Opacity);
+    private readonly record struct DecalRenderEntry(ImageAdjustment.PixelBuffer Pixels, double X, double Y, double Width, double Height, double Rotation, double Opacity,
+        DecalEffects Effects, DecalShape? Shape, DecalCopy[] Copies);
+
+    /// <summary>散らした1個ぶん。元のデカールの中心からのずれ(写真ピクセル空間)、大きさの比、傾き。</summary>
+    private readonly record struct DecalCopy(double Dx, double Dy, double Scale, double Rotation);
+
+    /// <summary>散らす位置を決める。数を増やしても、それまでの位置は動かない。範囲の中心は、
+    /// 狭いときはデカール自身、広いときは写真の中央(どこに置いても写真全体に行き渡る)。</summary>
+    private static DecalCopy[] ScatterCopies(DecalLayer l, double photoWidth, double photoHeight)
+    {
+        int count = l.IsFrame ? (int)Math.Clamp(l.Style.Count, 1, 200) : 1;
+        if (count == 1) return [];
+        double spread = Math.Clamp(l.Style.Spread, 0, 100) / 100, vary = Math.Clamp(l.Style.SizeVariation, 0, 100) / 100;
+        double towardX = (photoWidth / 2 - (l.X + l.Width / 2)) * spread, towardY = (photoHeight / 2 - (l.Y + l.Height / 2)) * spread;
+        var copies = new DecalCopy[count - 1];
+        for (int i = 1; i < count; i++)
+        {
+            // 偏りの少ない点列 + わずかなゆらぎ。
+            double Even(double step) => (0.5 + i * step) % 1 - 0.5;
+            double Random(int salt) => (Math.Sin(i * 127.1 + salt * 311.7) * 43758.5453 % 1 + 1) % 1;
+            copies[i - 1] = new(
+                towardX + (Even(0.7548776662466927) + (Random(1) - 0.5) * 0.08) * photoWidth * spread,
+                towardY + (Even(0.5698402909980532) + (Random(2) - 0.5) * 0.08) * photoHeight * spread,
+                1 - 0.85 * vary * Random(3), (Random(4) - 0.5) * 50);
+        }
+        return copies;
+    }
 
     private List<DecalRenderEntry> CaptureBehindAvatarDecals(double scale, bool dragging) =>
         _decalLayerOrder.TakeWhile(l => l is not null)
@@ -900,7 +929,7 @@ public partial class ControlPanelWindow
     /// <summary>枠線デカールは(ドラッグ中でなければ)合成の出力解像度で焼いた
     /// バッファを使い、BlendDecalOnto の拡大でボケないようにする。画像
     /// デカールとドラッグ中はそのまま Pixels。UI スレッドから呼ぶこと。</summary>
-    private static DecalRenderEntry ToRenderEntry(DecalLayer l, double scale, bool dragging)
+    private DecalRenderEntry ToRenderEntry(DecalLayer l, double scale, bool dragging)
     {
         var pixels = l.Pixels;
         if (l.IsFrame && !dragging)
@@ -909,27 +938,22 @@ public partial class ControlPanelWindow
             int outH = (int)Math.Round(l.Height * scale);
             if (outW >= 2 && outH >= 2) pixels = EnsureFrameRenderBuffer(l, outW, outH);
         }
-        return new DecalRenderEntry(pixels, l.X, l.Y, l.Width, l.Height, l.Rotation, l.Opacity);
+        return new DecalRenderEntry(pixels, l.X, l.Y, l.Width, l.Height, l.Rotation, l.Opacity,
+            l.Effects, l.IsFrame ? l.Shape : null,
+            _photoPixelBuffer is { } photo ? ScatterCopies(l, photo.Width, photo.Height) : []);
     }
 
     private static ImageAdjustment.PixelBuffer EnsureFrameRenderBuffer(DecalLayer d, int outW, int outH)
     {
         outW = Math.Clamp(outW, 2, 4096);
         outH = Math.Clamp(outH, 2, 4096);
-        if (d.FrameRenderCache is { } cache
-            && d.FrameRenderCacheW == outW && d.FrameRenderCacheH == outH
-            && d.FrameRenderCacheColor == d.ShapeColor && d.FrameRenderCacheStroke == d.ShapeStrokePercent
-            && d.FrameRenderCacheText == d.Text && d.FrameRenderCacheFade == d.Fade)
-            return cache;
+        // 散らし方は貼る位置だけの話なので、変わっても焼き直さない。
+        var key = (outW, outH, d.ShapeColor, d.ShapeStrokePercent, d.Text, d.Fade, d.Style with { Count = 1, Spread = 0, SizeVariation = 0 });
+        if (d.FrameRenderCache is { } cache && d.FrameRenderKey == key) return cache;
 
-        var baked = ShapeRasterizer.Rasterize(d.Shape, outW, outH, d.ShapeColor, d.ShapeStrokePercent, d.Text, d.Fade);
+        var baked = ShapeRasterizer.Rasterize(d.Shape, outW, outH, d.ShapeColor, d.ShapeStrokePercent, d.Text, d.Fade, d.Style);
         d.FrameRenderCache = baked;
-        d.FrameRenderCacheW = outW;
-        d.FrameRenderCacheH = outH;
-        d.FrameRenderCacheColor = d.ShapeColor;
-        d.FrameRenderCacheStroke = d.ShapeStrokePercent;
-        d.FrameRenderCacheText = d.Text;
-        d.FrameRenderCacheFade = d.Fade;
+        d.FrameRenderKey = key;
         return baked;
     }
 
@@ -947,7 +971,7 @@ public partial class ControlPanelWindow
         var cloned = photo with { Pixels = (byte[])photo.Pixels.Clone() };
         if (photoBlurAmount > 0) ImageAdjustment.ApplyPhotoBlurInPlace(cloned, photoBlurAmount, photoBlurScale);
         foreach (var decal in behind)
-            BlendDecalOnto(cloned, decal, decal.X * scale, decal.Y * scale, decal.Width * scale, decal.Height * scale);
+            DrawDecal(cloned, decal, scale);
         return cloned;
     }
 
@@ -966,7 +990,7 @@ public partial class ControlPanelWindow
         composite.CopyPixels(pixels, stride, 0);
         var buffer = new ImageAdjustment.PixelBuffer(pixels, width, height, stride);
         foreach (var decal in front)
-            BlendDecalOnto(buffer, decal, decal.X * scale, decal.Y * scale, decal.Width * scale, decal.Height * scale);
+            DrawDecal(buffer, decal, scale);
 
         var result = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgra32, null);
         result.WritePixels(new Int32Rect(0, 0, width, height), pixels, stride, 0);
@@ -995,22 +1019,47 @@ public partial class ControlPanelWindow
         }
     }
 
-    /// <summary>decal.Pixelsを(x,y,width,height)(destと同じスケールの座標系、回転は
-    /// decal.Rotation度・中心基準)へ普通のアルファ合成(over)で描き込む。縮小は
+    /// <summary>デカール1つを、効果(影・フチなど)と散らした分も含めて描き込む。</summary>
+    private static void DrawDecal(ImageAdjustment.PixelBuffer dest, DecalRenderEntry decal, double scale)
+    {
+        double width = decal.Width * scale, height = decal.Height * scale;
+        if (decal.Opacity <= 0 || width <= 0 || height <= 0) return;
+
+        DecalEffectRenderer.Layer[] layers;
+        if (decal.Effects == DecalEffects.None) layers = [new(decal.Pixels, 1, 1, 0, 0, 1)];
+        else
+        {
+            // 大きな画像は、貼る大きさまで縮めてから効果を計算する。
+            var source = DecalMip(decal.Pixels, Math.Sqrt(decal.Pixels.Width / width * (decal.Pixels.Height / height)));
+            bool fillsBox = decal.Shape is { } shape && DecalShapes.Spec(shape).FillsBox;
+            layers = DecalEffectRenderer.Layers(source, decal.Effects, solidBacking: decal.Shape is null, fillsBox, large: fillsBox || decal.Shape == DecalShape.Frame);
+        }
+
+        void Draw(double centerX, double centerY, double size, double rotation)
+        {
+            foreach (var layer in layers)
+                BlendDecalOnto(dest, layer.Pixels, centerX + layer.OffsetX * width * size, centerY + layer.OffsetY * width * size,
+                    width * size * layer.ScaleX, height * size * layer.ScaleY, rotation, decal.Opacity * layer.Opacity);
+        }
+        double x = (decal.X + decal.Width / 2) * scale, y = (decal.Y + decal.Height / 2) * scale;
+        foreach (var copy in decal.Copies) Draw(x + copy.Dx * scale, y + copy.Dy * scale, copy.Scale, decal.Rotation + copy.Rotation);
+        Draw(x, y, 1, decal.Rotation);
+    }
+
+    /// <summary>pixelsを中心(centerX,centerY)・大きさ(width,height)(destと同じスケールの座標系、回転は
+    /// rotation度・中心基準)へ普通のアルファ合成(over)で描き込む。縮小は
     /// 縮小版から、拡大/回転は双線形で拾い、外周は1画素ぶんなめらかにする。
     /// 各destピクセルを中心基準で逆回転してデカール自身のローカル(未回転)
     /// 矩形に写像するアプローチ -- AvatarHandle_MouseMove/DecalHandle_MouseMove
     /// のドラッグ量の逆回転と同じ考え方をピクセル単位でやっている。</summary>
-    private static void BlendDecalOnto(ImageAdjustment.PixelBuffer dest, DecalRenderEntry decal, double x, double y, double width, double height)
+    private static void BlendDecalOnto(ImageAdjustment.PixelBuffer dest, ImageAdjustment.PixelBuffer pixels,
+        double centerX, double centerY, double width, double height, double rotation, double opacity)
     {
-        if (decal.Opacity <= 0) return;
-        if (width <= 0 || height <= 0) return;
-        double opacity = Math.Clamp(decal.Opacity, 0, 1);
-        var src = DecalMip(decal.Pixels, Math.Sqrt(decal.Pixels.Width / width * (decal.Pixels.Height / height)));
-        double centerX = x + width / 2;
-        double centerY = y + height / 2;
+        if (opacity <= 0 || width <= 0 || height <= 0) return;
+        opacity = Math.Min(opacity, 1);
+        var src = DecalMip(pixels, Math.Sqrt(pixels.Width / width * (pixels.Height / height)));
         double halfW = width / 2, halfH = height / 2;
-        double rad = decal.Rotation * Math.PI / 180.0;
+        double rad = rotation * Math.PI / 180.0;
         double cos = Math.Cos(rad), sin = Math.Sin(rad);
 
         // 走査する回転後のバウンディングボックス ── ImageAdjustment.RenderOverlayForComposite が
