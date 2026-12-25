@@ -3429,7 +3429,9 @@ public partial class ControlPanelWindow : Window
         _undo.Clear();
         _cropModeEntrySnapshot = null;
         _avatarPlacementModeEntrySnapshot = null;
-        ShowComposite();
+        // 位置合わせモードでアバター画像を選んだ自動切り替えの場合は、モードを
+        // 勝手に切り替えない(レタッチモードにいるときだけ再表示する)。
+        if (CompositePanel.Visibility == Visibility.Visible) ShowComposite();
     }
 
     /// <summary>位置合わせ済みオーバーレイが写真上のどこに載るか(写真ピクセル寸法に
