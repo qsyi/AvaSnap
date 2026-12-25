@@ -43,7 +43,9 @@ public sealed record CompositeFinish(
     double ToneGradientAmount, double ToneGradientRotation,
     byte ToneGradientLightR, byte ToneGradientLightG, byte ToneGradientLightB,
     byte ToneGradientDarkR, byte ToneGradientDarkG, byte ToneGradientDarkB,
-    double SkinWbAmount = 0, byte SkinWbR = 255, byte SkinWbG = 255, byte SkinWbB = 255);
+    double SkinWbAmount = 0, byte SkinWbR = 255, byte SkinWbG = 255, byte SkinWbB = 255,
+    // null = このフィールドが無い旧プロジェクト(ApplyCompositeSnapshot が色から補う)。
+    bool? ToneGradientColorsManual = null);
 
 /// <summary>ドロップシャドウの量/向き/距離/ぼかし/色/ブレンドモード。</summary>
 public sealed record CompositeDropShadow(
@@ -305,6 +307,8 @@ public partial class ControlPanelWindow : Window
 
     private void ShowComposite()
     {
+        // 写真/アバターの差し替えはここを通る。前の画像の深度をそのまま使い続けない。
+        MarkDepthMapStale();
         WithRedrawSuspended(() =>
         {
             HomePanel.Visibility = Visibility.Collapsed;
@@ -943,6 +947,8 @@ public partial class ControlPanelWindow : Window
 
         bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
         if (!ctrl) return;
+        // セリフの入力中は、デカールごと取り消さずに文字の入力だけを戻す(テキスト欄の標準動作)。
+        if (DecalTextBox.IsKeyboardFocused || DecalNameBox.IsKeyboardFocused) return;
 
         if (e.Key == Key.Z && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
         {
@@ -969,6 +975,7 @@ public partial class ControlPanelWindow : Window
     /// FinishMatchRender を使う ── コストがあるのは合成モード表示中だけなのでそのときだけ。</summary>
     private void PerformUndoOrRedo(bool isRedo)
     {
+        EndDecalTextEdit(); // 入力途中の文字も1ステップとして確定してから戻す
         bool showsComposite = CompositePanel.Visibility == Visibility.Visible;
         if (showsComposite) ShowCompositeLoading();
 
@@ -1408,6 +1415,7 @@ public partial class ControlPanelWindow : Window
         if (_photoPixelBuffer is null) return; // 読み込み失敗
         _compositeSkipAvatar = true;
         RefreshSkipAvatarUI();
+        MarkDepthMapStale();
         _ = RenderCompositePreview();
     }
 
@@ -2205,10 +2213,14 @@ public partial class ControlPanelWindow : Window
     private double _toneGradientRotation = 180;
 
     /// <summary>グラデの両端色 ── 既定は白/黒(GpuToneGradient.TryDetectColors の
-    /// GPU 無しフォールバックと一致)。明色/暗色 で編集でき、自動判定 ボタン
-    /// (ToneGradientAutoDetectButton_Click)で現在の写真から都度更新する。</summary>
+    /// GPU 無しフォールバックと一致)。明色/暗色 で編集でき、写真の読み込み時と
+    /// 自動判定 ボタン(AutoDetectToneGradientColors)で現在の写真から更新する。</summary>
     private byte _toneGradientLightR = 255, _toneGradientLightG = 255, _toneGradientLightB = 255;
     private byte _toneGradientDarkR, _toneGradientDarkG, _toneGradientDarkB;
+
+    /// <summary>明色/暗色をユーザーが手動で変えたか。true の間は自動判定で上書きしない。
+    /// 自動判定 ボタンか仕上げのリセットで false に戻る。</summary>
+    private bool _toneGradientColorsManual;
 
     /// <summary>グラデ2色それぞれのホイールポップアップで最後に選んだ色相/彩度。
     /// _dropShadowHue/_dropShadowSat と同じキャッシュ理由(彩度0で RGB だけでは
@@ -2224,7 +2236,7 @@ public partial class ControlPanelWindow : Window
 
     /// <summary>被写界深度(深度依存ぼかし)。<see cref="_depthMap"/> は Depth Anything V2
     /// で合成結果から推定した相対深度(0..1、1=手前)。ボタンで明示的に計算し、合成に
-    /// 影響する変更で <see cref="_depthMapStale"/> を立てる(自動再計算はしない)。
+    /// 影響する変更で <see cref="_depthMapStale"/> を立て、落ち着いた頃に自動で再計算する。
     /// _depthMap はプロジェクトに保存せず、読み込み時に有効なら1回計算する。
     /// GpuDepthBlur 参照。</summary>
     private bool _depthBlurEnabled;
@@ -2260,6 +2272,9 @@ public partial class ControlPanelWindow : Window
     /// <summary>直近の実レンダーのフル品質「アフター」合成(ドラッグ中は凍結)。
     /// CompareSlider の位置に関わらず、保存が実際に書き出すのはこれ。</summary>
     private WriteableBitmap? _lastComposite;
+    /// <summary><see cref="_lastComposite"/> が切り抜き前か(切り抜き/アバター配置モード中の
+    /// レンダー)。保存は <see cref="CurrentOutputImage"/> を通すこと。</summary>
+    private bool _lastCompositeUncropped;
 
     /// <summary>_lastComposite の「ビフォー」版: 配置/回転は同じだが、どちらの
     /// レイヤーにもルック調整も仕上げ効果も適用しない(RenderCompositePreview 参照)。
@@ -2753,7 +2768,8 @@ public partial class ControlPanelWindow : Window
             ToneGradientAmount: _toneGradientAmount, ToneGradientRotation: _toneGradientRotation,
             ToneGradientLightR: _toneGradientLightR, ToneGradientLightG: _toneGradientLightG, ToneGradientLightB: _toneGradientLightB,
             ToneGradientDarkR: _toneGradientDarkR, ToneGradientDarkG: _toneGradientDarkG, ToneGradientDarkB: _toneGradientDarkB,
-            SkinWbAmount: _skinWbAmount, SkinWbR: _skinWbR, SkinWbG: _skinWbG, SkinWbB: _skinWbB),
+            SkinWbAmount: _skinWbAmount, SkinWbR: _skinWbR, SkinWbG: _skinWbG, SkinWbB: _skinWbB,
+            ToneGradientColorsManual: _toneGradientColorsManual),
         new CompositeDropShadow(
             DropShadowAmount: _dropShadowAmount, DropShadowDirection: _dropShadowDirection, DropShadowDistance: _dropShadowDistance, DropShadowBlur: _dropShadowBlur,
             DropShadowColorB: _dropShadowColorB, DropShadowColorG: _dropShadowColorG, DropShadowColorR: _dropShadowColorR,
@@ -2816,6 +2832,8 @@ public partial class ControlPanelWindow : Window
         _toneGradientDarkR = s.Finish.ToneGradientDarkR;
         _toneGradientDarkG = s.Finish.ToneGradientDarkG;
         _toneGradientDarkB = s.Finish.ToneGradientDarkB;
+        // 旧プロジェクトは手動か自動か分からないので、初期値以外なら手動扱いで色を守る。
+        _toneGradientColorsManual = s.Finish.ToneGradientColorsManual ?? !ToneGradientColorsAreDefault();
         _skinWbAmount = s.Finish.SkinWbAmount;
         _skinWbR = s.Finish.SkinWbR;
         _skinWbG = s.Finish.SkinWbG;
@@ -2825,6 +2843,8 @@ public partial class ControlPanelWindow : Window
         _depthStrength = s.DepthBlur.DepthStrength;
         _depthMaxRadius = s.DepthBlur.DepthMaxRadius;
         _depthHighPrecision = s.DepthBlur.DepthHighPrecision;
+        if (!_depthBlurEnabled && _colorPickTarget == ColorPickTarget.DepthFocus)
+            BeginColorPick(ColorPickTarget.DepthFocus); // オフへ戻ったらピント選択待ちも解除
         _dropShadowAmount = s.DropShadow.DropShadowAmount;
         _dropShadowDirection = s.DropShadow.DropShadowDirection;
         _dropShadowDistance = s.DropShadow.DropShadowDistance;
@@ -2910,6 +2930,7 @@ public partial class ControlPanelWindow : Window
 
         _compositePlacementInitialized = false; // 新しい写真は配置推定をやり直す
         _photoPath = path;
+        _missingPhotoPath = null;
         _photoRotationQuarters = 0; // 新しい写真 = 未回転(プロジェクト保存用)
         PhotoPathText.Text = Path.GetFileName(path);
         // 実写真に切り替えたら「背景なしで作成」の色/グラデーションUIは
@@ -2921,7 +2942,7 @@ public partial class ControlPanelWindow : Window
         // デカールの位置は今の写真の画素座標系そのものなので、別の写真に
         // 差し替えたら意味を持たなくなる -- 新しい写真ごとにリセット
         // (アバターマーカーだけ残す)。
-        _decalLayerOrder.RemoveAll(l => l is not null);
+        ClearDecalLayers();
         ExitDecalPlacementMode();
         RebuildDecalStrip();
         ClearMasks();
@@ -2948,7 +2969,7 @@ public partial class ControlPanelWindow : Window
         ImageAdjustment.PrecomputeFilmGrainNoise(_photoPixelBuffer.Width, _photoPixelBuffer.Height);
         _photoRotationQuarters = (_photoRotationQuarters + 1) & 3; // プロジェクト保存用
         _compositePlacementInitialized = false;
-        _decalLayerOrder.RemoveAll(l => l is not null);
+        ClearDecalLayers();
         ExitDecalPlacementMode();
         RebuildDecalStrip();
         ClearMasks();
@@ -2956,6 +2977,7 @@ public partial class ControlPanelWindow : Window
         // 前に確定させたいので、ScheduleCompositeRender ではなく同期的に走らせる
         // (ResetCompositePlacementButton_Click と同じ理由・同じやり方)。
         // SizePreviewToImage は RenderCompositePreview 側が入れ替わった幅高さで呼ぶ。
+        MarkDepthMapStale();
         _ = RenderCompositePreview();
         RefreshCompositePlacementUI();
         _undo.CommitChange();
@@ -2982,6 +3004,9 @@ public partial class ControlPanelWindow : Window
         _photoVibrance = _photoTemperature = _photoTint = _photoHue = 0;
         _photoHighlights = _photoShadows = _photoWhites = _photoBlacks = 0;
         RefreshPhotoLookUI();
+        // 写真ごとに判定し直す。Undo 履歴は上で消えた直後なので、前の写真の色へ
+        // 戻るだけの項目は積まない。
+        if (!_toneGradientColorsManual) AutoDetectToneGradientColors(recordUndo: false);
         // アバターがまだ無ければ、背景単体でもすぐ編集を始められるよう
         // 自動で「アバターなし」にする(LoadImageFile側の自動背景なし化と対になる挙動)。
         if (_overlayWindow.OriginalPixelBuffer is null)
@@ -3400,8 +3425,9 @@ public partial class ControlPanelWindow : Window
         ImageAdjustment.PrecomputeFilmGrainNoise(_photoPixelBuffer.Width, _photoPixelBuffer.Height);
         _compositePlacementInitialized = false;
         _photoPath = null;
+        _missingPhotoPath = null;
         PhotoPathText.Text = "(背景なし)";
-        _decalLayerOrder.RemoveAll(l => l is not null);
+        ClearDecalLayers();
         ExitDecalPlacementMode();
         RebuildDecalStrip();
         ClearMasks();
@@ -3521,6 +3547,7 @@ public partial class ControlPanelWindow : Window
             _ => 6, // カスタム -- プリセットのどれにも一致しない比
         };
         CanvasAspectCombo.SelectedIndex = index;
+        SyncSaveSizeToAspect(userPicked: false);
         // カスタム のときだけ表示/設定する。RefreshCanvasAspectUI はこの2ボックスと
         // 無関係な理由でも頻繁に呼ばれる(切り抜き隅ドラッグの各 tick など)ので、
         // ユーザーが打った値("3"/"4" など)を毎回 "0.75"/"1" に上書きしてはいけない。
@@ -3561,6 +3588,7 @@ public partial class ControlPanelWindow : Window
         }
         CanvasAspectCustomRow.Visibility = Visibility.Collapsed;
         _canvasAspectRatio = tag == "original" ? null : double.Parse(tag, CultureInfo.InvariantCulture);
+        SyncSaveSizeToAspect(userPicked: true);
         ScheduleCompositeRender();
     }
 
@@ -3862,6 +3890,7 @@ public partial class ControlPanelWindow : Window
     {
         _undo.BeginChange();
         _compositePlacementInitialized = false;
+        MarkDepthMapStale();
         _ = RenderCompositePreview();
         RefreshCompositePlacementUI();
         _undo.CommitChange();
@@ -3883,6 +3912,7 @@ public partial class ControlPanelWindow : Window
     {
         _compositeSkipAvatar = true;
         RefreshSkipAvatarUI();
+        MarkDepthMapStale();
         _ = RenderCompositePreview();
     }
 
@@ -4056,6 +4086,8 @@ public partial class ControlPanelWindow : Window
     private async Task RenderCompositePreview()
     {
         int token = ++_compositeRenderToken;
+        int depthGeneration = _depthStaleGeneration;
+        WriteableBitmap? depthSource = null; // 深度推定の入力(_depthInput 参照)
         var overlaySource = _compositeSkipAvatar ? null : _overlayWindow.AdjustedPngSource;
 
         if (_photoPixelBuffer is not { } photoBuffer)
@@ -4126,7 +4158,8 @@ public partial class ControlPanelWindow : Window
                         : BlendMasked(RunNoAvatar, photoAdjustments, snap.Finish.ToneGradientAmount, snap.Finish.LightLeakAmount,
                             maskPlanNoAvatar, new int[maskPlanNoAvatar.Count],
                             maskCropNoAvatar.Left, maskCropNoAvatar.Top, maskCropNoAvatar.Width, maskCropNoAvatar.Height, photoOnlyScale);
-                    result = ApplyDepthBlurToComposite(result, photoOnlyScale);
+                    depthSource = result;
+                    result = ApplyDepthBlurToComposite(result, photoOnlyScale, avatar: null);
                     result = ApplyInFrontOfAvatarDecals(result, frontDecalsNoAvatar, photoOnlyScale);
                     return cropAdjusting ? result : ImageAdjustment.CropToAspect(result, snap.CanvasCrop.CanvasAspectRatio, snap.CanvasCrop.CanvasCropOffsetX, snap.CanvasCrop.CanvasCropOffsetY, snap.CanvasCrop.CanvasCropWidthPercent, snap.CanvasCrop.CanvasCropHeightPercent);
                 });
@@ -4143,7 +4176,9 @@ public partial class ControlPanelWindow : Window
             WriteableBitmap? before = _beforeAfterSplit > 0 ? ComputeBeforeComposite() : null;
             if (!dragging)
             {
+                _lastCompositeUncropped = cropAdjusting;
                 _lastComposite = after; // 保存に使うのは表示オーバーレイなしの合成
+                _depthInput = _depthBlurEnabled && depthSource is not null ? (depthSource, null, depthGeneration) : null;
                 _lastBeforeComposite = before;
             }
             UpdateComparisonPreview(ApplyDepthDisplayOverlay(after), before);
@@ -4251,6 +4286,9 @@ public partial class ControlPanelWindow : Window
             }
         }
         var overlayVariantArr = overlayVariants.ToArray();
+        // 丸めは GpuCompositeChain がアバターを置く位置と同じにする。
+        var avatarAlpha = new AvatarAlpha(overlayPixels, overlayStride, overlayWidth, overlayHeight,
+            (int)Math.Round(overlayLeft), (int)Math.Round(overlayTop));
 
         // 仕上げ効果(フィルムグレイン、ビネット)は最終合成結果にだけ1回かける ──
         // レイヤーごとにかけると質感が二重になる。
@@ -4285,7 +4323,8 @@ public partial class ControlPanelWindow : Window
                     ? RunAvatar(fullPhotoAdjustments, fullSnap.Finish.ToneGradientAmount, fullSnap.Finish.LightLeakAmount, 0)
                     : BlendMasked(RunAvatar, fullPhotoAdjustments, fullSnap.Finish.ToneGradientAmount, fullSnap.Finish.LightLeakAmount,
                         maskPlan, variantIndexPerGroup, maskCrop.Left, maskCrop.Top, maskCrop.Width, maskCrop.Height, previewScale);
-                result = ApplyDepthBlurToComposite(result, previewScale);
+                depthSource = result;
+                result = ApplyDepthBlurToComposite(result, previewScale, avatarAlpha);
                 result = ApplyInFrontOfAvatarDecals(result, frontDecals, previewScale);
                 return cropAdjusting ? result : ImageAdjustment.CropToAspect(result, fullSnap.CanvasCrop.CanvasAspectRatio, fullSnap.CanvasCrop.CanvasCropOffsetX, fullSnap.CanvasCrop.CanvasCropOffsetY, fullSnap.CanvasCrop.CanvasCropWidthPercent, fullSnap.CanvasCrop.CanvasCropHeightPercent);
             });
@@ -4306,7 +4345,9 @@ public partial class ControlPanelWindow : Window
         UpdateComparisonPreview(ApplyDepthDisplayOverlay(afterComposite), beforeComposite);
         if (!dragging)
         {
+            _lastCompositeUncropped = cropAdjusting;
             _lastComposite = afterComposite; // 保存に使うのは表示オーバーレイなしの合成
+            _depthInput = _depthBlurEnabled && depthSource is not null ? (depthSource, avatarAlpha, depthGeneration) : null;
             _lastBeforeComposite = beforeComposite;
         }
         SaveCompositeButton.IsEnabled = true;
@@ -4913,9 +4954,7 @@ public partial class ControlPanelWindow : Window
     {
         if (_depthMap is not { } dm) return;
         if (!TryImagePixelFromScreen(screen, out var bmp, out var px, out var py) || bmp.PixelWidth <= 0) return;
-        int dx = Math.Clamp((int)((double)px / bmp.PixelWidth * dm.Width), 0, dm.Width - 1);
-        int dy = Math.Clamp((int)((double)py / bmp.PixelHeight * dm.Height), 0, dm.Height - 1);
-        double hovered = dm.Data[dy * dm.Width + dx];
+        double hovered = SampleDepthAtPreview(dm, (double)px / bmp.PixelWidth, (double)py / bmp.PixelHeight);
         if (_depthFocusPreview is { } prev && Math.Abs(prev - hovered) < 0.003) return;
         _depthFocusPreview = hovered;
         RefreshDepthOverlayOnly();
@@ -5491,6 +5530,7 @@ public partial class ControlPanelWindow : Window
         _toneGradientRotation = 180;
         _toneGradientLightR = _toneGradientLightG = _toneGradientLightB = 255;
         _toneGradientDarkR = _toneGradientDarkG = _toneGradientDarkB = 0;
+        _toneGradientColorsManual = false;
         _skinWbAmount = 0;
         _skinWbR = _skinWbG = _skinWbB = 255;
         _dropShadowAmount = 0;
@@ -6375,7 +6415,7 @@ public partial class ControlPanelWindow : Window
     }
 
     // ---- グラデーション 明色/暗色: ドロップシャドウと同じホイール+RGB ポップアップ。
-    //      今は常時自動計算ではなく手動(自動再判定は ToneGradientAutoDetectButton_Click)。 ----
+    //      手動で変えると以後の自動判定は止まる(_toneGradientColorsManual)。 ----
 
     private void ToneGradientLightColorButton_Click(object sender, RoutedEventArgs e)
     {
@@ -6494,6 +6534,7 @@ public partial class ControlPanelWindow : Window
         _toneGradientLightR = r;
         _toneGradientLightG = g;
         _toneGradientLightB = b;
+        _toneGradientColorsManual = true; // 自動判定から来た場合は呼び出し元が false に戻す
 
         _suppressEventsDepth++;
         SyncToneGradientLightColorUI(r, g, b);
@@ -6620,6 +6661,7 @@ public partial class ControlPanelWindow : Window
         _toneGradientDarkR = r;
         _toneGradientDarkG = g;
         _toneGradientDarkB = b;
+        _toneGradientColorsManual = true; // 自動判定から来た場合は呼び出し元が false に戻す
 
         _suppressEventsDepth++;
         SyncToneGradientDarkColorUI(r, g, b);
@@ -6634,7 +6676,7 @@ public partial class ControlPanelWindow : Window
     /// 実行する。現在の写真バッファに対して走る ── 未読み込みなら何もしない。</summary>
     private void ToneGradientAutoDetectButton_Click(object sender, RoutedEventArgs e) => AutoDetectToneGradientColors();
 
-    private void AutoDetectToneGradientColors()
+    private void AutoDetectToneGradientColors(bool recordUndo = true)
     {
         if (_photoPixelBuffer is not { } photo) return;
         if (!GpuToneGradient.TryDetectColors(photo.Pixels, photo.Stride, photo.Width, photo.Height,
@@ -6642,22 +6684,22 @@ public partial class ControlPanelWindow : Window
         {
             return;
         }
-        _undo.BeginChange();
+        if (recordUndo) _undo.BeginChange();
         SetToneGradientLightColor(lightR, lightG, lightB);
         SetToneGradientDarkColor(darkR, darkG, darkB);
-        _undo.CommitChange();
+        _toneGradientColorsManual = false;
+        if (recordUndo) _undo.CommitChange();
     }
 
-    /// <summary>トーングラデーションの明色/暗色が初期値(白/黒)のままか。true のときだけ
-    /// 強さを 0 → オンにした瞬間に自動判定する(手動で選んだ色は上書きしない)。</summary>
+    /// <summary>トーングラデーションの明色/暗色が初期値(白/黒)のままか。</summary>
     private bool ToneGradientColorsAreDefault() =>
         _toneGradientLightR == 255 && _toneGradientLightG == 255 && _toneGradientLightB == 255 &&
         _toneGradientDarkR == 0 && _toneGradientDarkG == 0 && _toneGradientDarkB == 0;
 
-    /// <summary>強さが 0 から 1 以上へ変わったら、色が初期値なら自動判定を1回走らせる。</summary>
+    /// <summary>強さが 0 から 1 以上へ変わったら、色を手動で変えていなければ自動判定を1回走らせる。</summary>
     private void MaybeAutoDetectToneGradientOnTurnOn(double previousAmount, double newAmount)
     {
-        if (previousAmount < 1 && newAmount >= 1 && ToneGradientColorsAreDefault())
+        if (previousAmount < 1 && newAmount >= 1 && !_toneGradientColorsManual)
             AutoDetectToneGradientColors();
     }
 
@@ -6737,12 +6779,10 @@ public partial class ControlPanelWindow : Window
         {
             if (_depthMap is { } dm && bmp.PixelWidth > 0 && bmp.PixelHeight > 0)
             {
-                double u = Math.Clamp(px / (double)bmp.PixelWidth, 0, 1);
-                double v = Math.Clamp(py / (double)bmp.PixelHeight, 0, 1);
-                int dx = Math.Clamp((int)(u * dm.Width), 0, dm.Width - 1);
-                int dy = Math.Clamp((int)(v * dm.Height), 0, dm.Height - 1);
                 _depthFocusPreview = null;
-                SetDepthFocus(dm.Data[dy * dm.Width + dx]);
+                _undo.BeginChange(); // ピント選択を1 Undo ステップに
+                SetDepthFocus(SampleDepthAtPreview(dm, px / (double)bmp.PixelWidth, py / (double)bmp.PixelHeight));
+                _undo.CommitChange();
                 RefreshDepthBlurUi();
             }
             return;

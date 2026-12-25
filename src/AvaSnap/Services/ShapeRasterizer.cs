@@ -23,13 +23,24 @@ public static class ShapeRasterizer
     /// ControlPanelWindow.EnsureFrameRenderBuffer 側)。</summary>
     private const int MaxRasterDimension = 2400;
 
+    /// <summary>枠線以外は1画素ずつ計算するので、編集中のプレビュー用は小さめに焼く
+    /// (確定時の出力は EnsureFrameRenderBuffer が出力解像度で焼き直す)。</summary>
+    private const int MaxPaintedPreviewDimension = 1100;
+
+    /// <summary><paramref name="shape"/> を描く。枠線と文字は UI スレッドから呼ぶこと。</summary>
+    public static ImageAdjustment.PixelBuffer Rasterize(DecalShape shape, int width, int height, Color color, double amount, DecalText? text = null, DecalFade? fade = null) =>
+        shape == DecalShape.Frame ? RasterizeFrame(width, height, color, amount)
+            : text is not null ? DecalTextRenderer.Render(shape, Math.Clamp(width, 2, 4096), Math.Clamp(height, 2, 4096), color, amount, text)
+            : DecalShapes.Render(shape, Math.Clamp(width, 2, 4096), Math.Clamp(height, 2, 4096), color, amount, fade);
+
     /// <summary>デカールの表示サイズ(写真ピクセル空間の幅/高さ)から、
     /// 焼き上げるバッファの解像度を決める。長辺を <see cref="MaxRasterDimension"/>
     /// で頭打ちにしつつ、それ未満なら等倍で焼く。</summary>
-    public static (int Width, int Height) RasterSizeFor(double displayWidth, double displayHeight)
+    public static (int Width, int Height) RasterSizeFor(double displayWidth, double displayHeight, DecalShape shape = DecalShape.Frame)
     {
         double longSide = Math.Max(displayWidth, displayHeight);
-        double scale = longSide > MaxRasterDimension ? MaxRasterDimension / longSide : 1.0;
+        int cap = shape == DecalShape.Frame || DecalShapes.Spec(shape).HasText ? MaxRasterDimension : MaxPaintedPreviewDimension;
+        double scale = longSide > cap ? cap / longSide : 1.0;
         int w = Math.Max(2, (int)Math.Round(displayWidth * scale));
         int h = Math.Max(2, (int)Math.Round(displayHeight * scale));
         return (w, h);

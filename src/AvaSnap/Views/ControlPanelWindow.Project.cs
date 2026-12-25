@@ -20,6 +20,9 @@ public partial class ControlPanelWindow
 {
     private string _currentProjectPath = ProjectService.NewProjectPath();
     private bool _projectDirty;
+    private bool _projectSaveFailed; // 直前の自動保存に失敗し、再試行中か
+    private static readonly TimeSpan ProjectSaveDelay = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan ProjectSaveRetryDelay = TimeSpan.FromSeconds(10);
     private DispatcherTimer? _projectSaveTimer;
     private CompositeSnapshot? _pristineComposite; // 起動直後の既定値。新規プロジェクトのリセットに使う
 
@@ -29,7 +32,7 @@ public partial class ControlPanelWindow
     private void InitProjectAutoSave()
     {
         _pristineComposite = CaptureCompositeSnapshot();
-        _projectSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _projectSaveTimer = new DispatcherTimer { Interval = ProjectSaveDelay };
         _projectSaveTimer.Tick += (_, _) => SaveCurrentProject();
         UpdateProjectNameUi();
 
@@ -61,14 +64,62 @@ public partial class ControlPanelWindow
     private bool HasProjectContent => _photoPixelBuffer is not null || !string.IsNullOrEmpty(_state.ImagePath);
 
     /// <summary>保留中の変更を現在のプロジェクトファイルへ確定する。画像が1つも
-    /// 無ければ書き出さない。</summary>
-    public void SaveCurrentProject()
+    /// 無ければ書き出さない。書き出せなければ false を返し、知らせたうえで再試行を続ける。</summary>
+    public bool SaveCurrentProject()
     {
         _projectSaveTimer?.Stop();
-        if (!_projectDirty) return;
-        _projectDirty = false;
-        if (!HasProjectContent) return;
-        ProjectService.Save(BuildProjectDto(), _currentProjectPath);
+        if (!_projectDirty) return true;
+        if (!HasProjectContent)
+        {
+            _projectDirty = false;
+            return true;
+        }
+        if (ProjectService.Save(BuildProjectDto(), _currentProjectPath))
+        {
+            _projectDirty = false;
+            if (_projectSaveFailed)
+            {
+                _projectSaveFailed = false;
+                if (_projectSaveTimer is not null) _projectSaveTimer.Interval = ProjectSaveDelay;
+                ShowCompositeSaveStatus("編集内容を自動保存しました。", success: true);
+            }
+            return true;
+        }
+
+        _projectSaveFailed = true;
+        ShowCompositeSaveStatus("編集内容を自動保存できません。空き容量を確認してください(再試行中)。", success: false);
+        if (_projectSaveTimer is not null)
+        {
+            _projectSaveTimer.Interval = ProjectSaveRetryDelay;
+            _projectSaveTimer.Start();
+        }
+        return false;
+    }
+
+    /// <summary>別のプロジェクトへ移る前に現在のを確定する。保存できないときは、
+    /// 編集内容を捨てて移るかを確認する。移ってよければ true。</summary>
+    private bool TryLeaveCurrentProject()
+    {
+        if (SaveCurrentProject()) return true;
+        if (MessageBox.Show(this, "今の編集内容を保存できませんでした。\n保存せずに移動しますか?",
+                "AvaSnap", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return false;
+        _projectSaveTimer?.Stop();
+        if (_projectSaveTimer is not null) _projectSaveTimer.Interval = ProjectSaveDelay;
+        _projectDirty = _projectSaveFailed = false;
+        return true;
+    }
+
+    // ---- 見つからなかった画像の記録。外付けドライブを外している等で一時的に読めないだけ
+    //      かもしれないので、次の自動保存でパスを消さずに書き戻す。別の画像に替えたら忘れる。 ----
+    private string? _missingPhotoPath, _missingAvatarPath;
+    private readonly List<(int Index, DecalDto Decal)> _missingDecals = new();
+
+    /// <summary>アバターマーカー以外のデカールを全て外す(見つからなかった分の記録も)。</summary>
+    private void ClearDecalLayers()
+    {
+        _decalLayerOrder.RemoveAll(l => l is not null);
+        _missingDecals.Clear();
     }
 
     // 埋め込みプレビューは高頻度の自動保存のたびに再エンコードすると重いので、
@@ -100,7 +151,7 @@ public partial class ControlPanelWindow
     /// 合成結果がまだ無ければ <c>null</c>。</summary>
     private byte[]? BuildProjectPreviewJpeg()
     {
-        if (_lastComposite is not { PixelWidth: > 0, PixelHeight: > 0 } src) return null;
+        if (CurrentOutputImage() is not { PixelWidth: > 0, PixelHeight: > 0 } src) return null;
         try
         {
             const int targetW = 320;
@@ -126,13 +177,14 @@ public partial class ControlPanelWindow
             ShowComposite();
             return;
         }
-        SaveCurrentProject();
+        if (!TryLeaveCurrentProject()) return;
         if (ProjectService.Load(path) is not { } dto)
         {
             FlashRecentProjectsNote("プロジェクトを開けませんでした。");
             RefreshRecentProjectsUi();
             return;
         }
+        ProjectService.MarkOpened(path);
         _currentProjectPath = path;
         InvalidatePreviewCache(); // 別プロジェクトのサムネイルを埋め込まないように
         ApplyProjectDto(dto);
@@ -153,7 +205,7 @@ public partial class ControlPanelWindow
     /// レタッチモードの「新規プロジェクト」ボタンの共通処理。</summary>
     private void StartNewProject()
     {
-        SaveCurrentProject();       // 現在のを確定してから
+        if (!TryLeaveCurrentProject()) return; // 現在のを確定してから
         _currentProjectPath = ProjectService.NewProjectPath();
         InvalidatePreviewCache();
         ClearRetouchState();
@@ -214,22 +266,27 @@ public partial class ControlPanelWindow
     private void RefreshRecentProjectsUi()
     {
         RecentProjectsPanel.Children.Clear();
-        var list = ProjectService.ListProjects(RecentProjectsShown + 1)
-            .Where(p => !string.Equals(p.Path, _currentProjectPath, StringComparison.OrdinalIgnoreCase))
+        // 「続きから開く」で開くプロジェクトを先頭に出す。
+        bool IsCurrent(ProjectInfo p) => string.Equals(p.Path, _currentProjectPath, StringComparison.OrdinalIgnoreCase);
+        var list = ProjectService.ListProjects(RecentProjectsShown, _currentProjectPath)
+            .OrderByDescending(IsCurrent)
             .Take(RecentProjectsShown)
             .ToList();
 
         bool has = list.Count > 0;
         RecentProjectsSection.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         foreach (var info in list)
-            RecentProjectsPanel.Children.Add(CreateProjectCard(info));
+            RecentProjectsPanel.Children.Add(CreateProjectCard(info, IsCurrent(info)));
 
         if (HomePanel.Visibility == Visibility.Visible)
             Height = HomeHeight + (has ? 214 : 0); // カード + 日付 + 横スクロールバー + 注記行のぶん
     }
 
-    private FrameworkElement CreateProjectCard(ProjectInfo info)
+    private FrameworkElement CreateProjectCard(ProjectInfo info, bool isCurrent)
     {
+        // 埋め込みプレビューは最大 10 秒古いので、作業中のものは今の仕上がりを見せる。
+        if (isCurrent && BuildProjectPreviewJpeg() is { } latest) info = info with { PreviewJpeg = latest };
+
         var thumbHost = new Border
         {
             Width = ProjectCardWidth, Height = 84, CornerRadius = new CornerRadius(6),
@@ -255,7 +312,20 @@ public partial class ControlPanelWindow
         }
 
         var stack = new StackPanel { Width = ProjectCardWidth };
-        stack.Children.Add(thumbHost);
+        if (isCurrent)
+        {
+            thumbHost.SetResourceReference(Border.BorderBrushProperty, "PrimaryBrush");
+            thumbHost.BorderThickness = new Thickness(2);
+            var badge = new Border
+            {
+                CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 1, 6, 2), Margin = new Thickness(6),
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                Child = new TextBlock { Text = "作業中", FontSize = 10, Foreground = Brushes.White },
+            };
+            badge.SetResourceReference(Border.BackgroundProperty, "PrimaryBrush");
+            stack.Children.Add(new Grid { Children = { thumbHost, badge } });
+        }
+        else stack.Children.Add(thumbHost);
         stack.Children.Add(new TextBlock
         {
             Text = info.Name, FontSize = 11, Margin = new Thickness(0, 5, 0, 0),
@@ -276,6 +346,7 @@ public partial class ControlPanelWindow
             ToolTip = info.Name,
         };
         btn.Click += (_, _) => OpenProject(info.Path);
+        if (isCurrent) return btn; // 編集中のものを消すと、次の自動保存で作り直されてしまう
 
         var deleteItem = new MenuItem { Header = "削除" };
         deleteItem.Click += (_, _) =>
@@ -299,6 +370,9 @@ public partial class ControlPanelWindow
     {
         _photoPixelBuffer = null;
         _photoPath = null;
+        _missingPhotoPath = _missingAvatarPath = null;
+        SetSaveLongEdge(0);
+        _saveSizeFromAspect = false;
         _photoRotationQuarters = 0;
         PhotoPathText.Text = "(背景写真未選択)";
 
@@ -316,13 +390,14 @@ public partial class ControlPanelWindow
         _compositeSkipAvatar = false;
         RefreshSkipAvatarUI();
 
-        _decalLayerOrder.RemoveAll(l => l is not null);
+        ClearDecalLayers();
         ExitDecalPlacementMode();
         RebuildDecalStrip();
         ClearMasks();
 
         if (_pristineComposite is { } d) ApplyCompositeSnapshot(d with { PhotoBuffer = null });
         _depthMap = null;
+        _depthInput = null;
         _depthMapStale = false;
         _depthShowMap = false;
         _depthFocusPreview = null;
@@ -340,11 +415,11 @@ public partial class ControlPanelWindow
         var s = CaptureCompositeSnapshot();
         var dto = new ProjectDto
         {
-            PhotoPath = _photoPath,
+            PhotoPath = _photoPath ?? _missingPhotoPath,
             PhotoRotationQuarters = _photoRotationQuarters,
             SkipAvatar = _compositeSkipAvatar,
             BlankCanvas = s.BlankCanvas,
-            AvatarPath = _state.ImagePath,
+            AvatarPath = string.IsNullOrEmpty(_state.ImagePath) ? _missingAvatarPath : _state.ImagePath,
             AvatarLook = new AvatarLookDto(
                 _state.EdgeBlurRadius,
                 _state.Brightness, _state.Contrast, _state.Saturation, _state.Vibrance,
@@ -361,6 +436,7 @@ public partial class ControlPanelWindow
             DepthBlur = s.DepthBlur,
             SplitCount = _splitCount,
             SplitGapPx = _splitGapPx,
+            SaveLongEdge = _saveLongEdge,
         };
         dto.PreviewJpegBase64 = BuildProjectPreviewBase64();
         foreach (var l in _decalLayerOrder)
@@ -369,8 +445,10 @@ public partial class ControlPanelWindow
                 ? new DecalDto(true, null, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 1)
                 : new DecalDto(false, l.IsFrame ? null : l.SourcePath,
                     l.X, l.Y, l.Width, l.Height, l.Rotation,
-                    l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent, l.Opacity));
+                    l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent, l.Opacity, l.Shape, l.Text, l.Fade));
         }
+        foreach (var (index, decal) in _missingDecals)
+            dto.Decals.Insert(Math.Min(index, dto.Decals.Count), decal);
         return dto;
     }
 
@@ -378,24 +456,35 @@ public partial class ControlPanelWindow
     /// クリアするので、前に開いていたプロジェクトの状態は残らない。</summary>
     private void ApplyProjectDto(ProjectDto dto)
     {
-        bool missing = false;
+        var missing = new List<string>();
+        int rotation = ((dto.PhotoRotationQuarters % 4) + 4) % 4;
+        _missingPhotoPath = _missingAvatarPath = null;
+
+        // 前のプロジェクトの深度を引き継がない(null なら開いた直後に計算し直される)。
+        _depthMap = null;
+        _depthInput = null;
+        _depthMapStale = false;
 
         // 背景写真
         if (!string.IsNullOrEmpty(dto.PhotoPath) && File.Exists(dto.PhotoPath) && TryLoadPhotoPixels(dto.PhotoPath!))
         {
-            int q = ((dto.PhotoRotationQuarters % 4) + 4) % 4;
-            for (int i = 0; i < q && _photoPixelBuffer is { } p; i++)
+            for (int i = 0; i < rotation && _photoPixelBuffer is { } p; i++)
                 _photoPixelBuffer = ImageAdjustment.RotateClockwise90(p);
             if (_photoPixelBuffer is { } rp)
                 ImageAdjustment.PrecomputeFilmGrainNoise(rp.Width, rp.Height);
-            _photoRotationQuarters = q;
+            _photoRotationQuarters = rotation;
         }
         else
         {
-            if (!string.IsNullOrEmpty(dto.PhotoPath)) missing = true;
             _photoPixelBuffer = null;
             _photoPath = null;
             _photoRotationQuarters = 0;
+            if (!string.IsNullOrEmpty(dto.PhotoPath))
+            {
+                missing.Add(Path.GetFileName(dto.PhotoPath));
+                _missingPhotoPath = dto.PhotoPath;
+                _photoRotationQuarters = rotation; // パスと一緒に書き戻す
+            }
             PhotoPathText.Text = "(背景写真未選択)";
         }
 
@@ -405,13 +494,18 @@ public partial class ControlPanelWindow
             try { _overlayWindow.LoadImage(dto.AvatarPath!); }
             catch (Exception ex) when (ex is IOException or NotSupportedException or FileFormatException or UriFormatException or ArgumentException)
             {
-                missing = true;
+                missing.Add(Path.GetFileName(dto.AvatarPath!));
+                _missingAvatarPath = dto.AvatarPath;
                 _overlayWindow.ClearImage();
             }
         }
         else
         {
-            if (!string.IsNullOrEmpty(dto.AvatarPath)) missing = true;
+            if (!string.IsNullOrEmpty(dto.AvatarPath))
+            {
+                missing.Add(Path.GetFileName(dto.AvatarPath));
+                _missingAvatarPath = dto.AvatarPath;
+            }
             _overlayWindow.ClearImage();
         }
 
@@ -452,6 +546,8 @@ public partial class ControlPanelWindow
 
         _splitCount = Math.Clamp(dto.SplitCount, 1, MaxSplitCount);
         _splitGapPx = Math.Clamp(dto.SplitGapPx, 0, MaxSplitGapPx);
+        SetSaveLongEdge(dto.SaveLongEdge);
+        _saveSizeFromAspect = _saveLongEdge == 1200 && _canvasAspectRatio == 1.3333;
         _suppressEventsDepth++;
         (_splitCount switch { 2 => Split2, 3 => Split3, 4 => Split4, _ => Split1 }).IsChecked = true;
         SplitGapBox.Text = _splitGapPx.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -467,25 +563,35 @@ public partial class ControlPanelWindow
         _avatarPlacementModeEntrySnapshot = null;
         RefreshFromState();
 
-        if (missing)
-            ShowCompositeSaveStatus("プロジェクトの一部画像が見つかりませんでした。", success: false);
+        missing.AddRange(_missingDecals.Select(m => Path.GetFileName(m.Decal.SourcePath ?? "デカール")));
+        if (missing.Count > 0)
+            ShowCompositeSaveStatus(
+                $"画像が見つかりません: {string.Join("、", missing.Distinct())}(元の場所に戻して開き直すと復元されます)", success: false);
     }
 
     private EquatableArray<DecalEntrySnapshot> RebuildDecalArray(List<DecalDto> decals)
     {
         var list = new List<DecalEntrySnapshot>();
-        foreach (var d in decals)
+        _missingDecals.Clear();
+        for (int i = 0; i < decals.Count; i++)
         {
+            var d = decals[i];
             if (d.IsAvatarMarker)
             {
                 list.Add(new DecalEntrySnapshot(true, null, null, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 1));
                 continue;
             }
+            if (d.IsFrame && DecalShapes.FindSpec(d.Shape) is null) continue; // 廃止した図形
             ImageAdjustment.PixelBuffer? px = null;
             BitmapSource? thumb = null;
             if (!d.IsFrame)
             {
-                if (string.IsNullOrEmpty(d.SourcePath) || !File.Exists(d.SourcePath)) continue; // 画像が無い → 捨てる
+                if (string.IsNullOrEmpty(d.SourcePath)) continue;
+                if (!File.Exists(d.SourcePath))
+                {
+                    _missingDecals.Add((i, d));
+                    continue;
+                }
                 try
                 {
                     var bmp = new BitmapImage();
@@ -501,12 +607,15 @@ public partial class ControlPanelWindow
                 }
                 catch (Exception ex) when (ex is IOException or NotSupportedException or FileFormatException or UriFormatException or ArgumentException)
                 {
+                    _missingDecals.Add((i, d));
                     continue;
                 }
             }
             list.Add(new DecalEntrySnapshot(false, px, thumb,
                 d.X, d.Y, d.Width, d.Height, d.Rotation,
-                d.IsFrame, d.ColorR, d.ColorG, d.ColorB, d.StrokePercent, d.Opacity));
+                d.IsFrame, d.ColorR, d.ColorG, d.ColorB, d.StrokePercent, d.Opacity,
+                d.SourcePath, d.Shape, DecalShapes.Spec(d.Shape).HasText ? d.Text ?? DecalShapes.Spec(d.Shape).Sample : null,
+                d.Fade ?? DecalShapes.Spec(d.Shape).Fade));
         }
         return new EquatableArray<DecalEntrySnapshot>(list.ToArray());
     }

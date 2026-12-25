@@ -19,6 +19,11 @@ public partial class ControlPanelWindow
     /// <summary>合成が変わるたびに増える世代番号。推定の実行中に更に合成が変わったかを
     /// 判定して、取りこぼしを防ぐのに使う(<see cref="ComputeDepthMapAsync"/>)。</summary>
     private int _depthStaleGeneration;
+
+    /// <summary>深度推定の入力。被写界深度をかける直前・前面デカールを載せる前・切り抜き前の
+    /// 合成で、ぼかしをかける画像と同じ範囲を指す(切り抜き後の画像で推定すると、深度が
+    /// 切り抜き前の画像へ引き伸ばされて位置がずれる)。有効中だけ保持する。</summary>
+    private (WriteableBitmap Image, AvatarAlpha? Avatar, int Generation)? _depthInput;
     private System.Windows.Threading.DispatcherTimer? _depthAutoRecomputeTimer;
     private static readonly TimeSpan DepthAutoRecomputeDelay = TimeSpan.FromMilliseconds(1200);
 
@@ -68,10 +73,9 @@ public partial class ControlPanelWindow
 
     /// <summary>レンダーされた合成 <paramref name="composite"/> に、キャッシュ済み深度で
     /// 被写界深度ぼかしを適用する(レンダー用 Task スレッドから呼ばれる)。無効/未計算なら素通し。</summary>
-    private WriteableBitmap ApplyDepthBlurToComposite(WriteableBitmap composite, double renderScale)
+    private WriteableBitmap ApplyDepthBlurToComposite(WriteableBitmap composite, double renderScale, AvatarAlpha? avatar)
     {
-        // 計算中は素の合成を推定入力にしたいのでぼかしを挟まない。
-        if (!_depthBlurEnabled || _depthComputing || _depthMap is not { } dm) return composite;
+        if (!_depthBlurEnabled || _depthMap is not { } dm) return composite;
 
         int w = composite.PixelWidth, h = composite.PixelHeight;
         if (w <= 0 || h <= 0) return composite;
@@ -82,8 +86,13 @@ public partial class ControlPanelWindow
         var pixels = new byte[stride * h];
         composite.CopyPixels(pixels, stride, 0);
 
-        double radius = Math.Max(1, _depthMaxRadius * Math.Clamp(renderScale, 0.05, 1.0));
-        if (!GpuDepthBlur.TryApply(pixels, stride, w, h, dm, _depthFocus, _depthStrength, radius))
+        // 半径は作業解像度(長辺 WorkLongEdge まで)のピクセル。縮小プレビューでも作業解像度は
+        // あまり下がらないので、renderScale をそのまま掛けるとドラッグ中だけボケが弱くなる。
+        double longEdge = Math.Max(w, h);
+        double fullLongEdge = longEdge / Math.Clamp(renderScale, 0.05, 1.0);
+        double radius = Math.Max(1, _depthMaxRadius
+            * Math.Min(longEdge, GpuDepthBlur.WorkLongEdge) / Math.Min(fullLongEdge, GpuDepthBlur.WorkLongEdge));
+        if (!GpuDepthBlur.TryApply(pixels, stride, w, h, dm, _depthFocus, _depthStrength, radius, avatar))
             return composite;
 
         var result = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
@@ -92,13 +101,37 @@ public partial class ControlPanelWindow
         return result;
     }
 
-    private static WriteableBitmap DepthMapVisualization(DepthMap dm, int w, int h)
+    /// <summary>プレビューに出ている範囲を深度マップ上の割合(0..1)で返す。深度マップは
+    /// 常に切り抜き前の写真全体を覆うので、切り抜き表示中はその一部になる。</summary>
+    private (double U, double V, double W, double H) DepthViewRect()
+    {
+        if (PreviewShowsUncropped || _photoPixelBuffer is not { } photo) return (0, 0, 1, 1);
+        var crop = GetCanvasCropRect(photo.Width, photo.Height);
+        return (crop.Left / photo.Width, crop.Top / photo.Height, crop.Width / photo.Width, crop.Height / photo.Height);
+    }
+
+    /// <summary>プレビュー画像上の位置(0..1)の深度。</summary>
+    private double SampleDepthAtPreview(DepthMap dm, double u, double v)
+    {
+        var view = DepthViewRect();
+        int dx = Math.Clamp((int)((view.U + Math.Clamp(u, 0, 1) * view.W) * dm.Width), 0, dm.Width - 1);
+        int dy = Math.Clamp((int)((view.V + Math.Clamp(v, 0, 1) * view.H) * dm.Height), 0, dm.Height - 1);
+        return dm.Data[dy * dm.Width + dx];
+    }
+
+    private static WriteableBitmap DepthMapVisualization(DepthMap dm, int w, int h, (double U, double V, double W, double H) view)
     {
         var gray = new byte[dm.Width * dm.Height];
         for (int i = 0; i < gray.Length; i++) gray[i] = (byte)Math.Clamp(dm.Data[i] * 255f, 0, 255);
         var small = BitmapSource.Create(dm.Width, dm.Height, 96, 96, PixelFormats.Gray8, null, gray, dm.Width);
-        var scaled = new TransformedBitmap(small, new ScaleTransform(w / (double)dm.Width, h / (double)dm.Height));
-        var bgra = new FormatConvertedBitmap(scaled, PixelFormats.Bgra32, null, 0);
+        double fullW = w / view.W, fullH = h / view.H;
+        // +1: 端数の丸めで切り出し幅が足りなくならないための余白。
+        var scaled = new TransformedBitmap(small, new ScaleTransform((fullW + 1) / dm.Width, (fullH + 1) / dm.Height));
+        int left = Math.Clamp((int)Math.Round(view.U * fullW), 0, Math.Max(0, scaled.PixelWidth - w));
+        int top = Math.Clamp((int)Math.Round(view.V * fullH), 0, Math.Max(0, scaled.PixelHeight - h));
+        var visible = new CroppedBitmap(scaled, new Int32Rect(left, top,
+            Math.Min(w, scaled.PixelWidth), Math.Min(h, scaled.PixelHeight)));
+        var bgra = new FormatConvertedBitmap(visible, PixelFormats.Bgra32, null, 0);
         var wb = new WriteableBitmap(bgra);
         wb.Freeze();
         return wb;
@@ -109,22 +142,23 @@ public partial class ControlPanelWindow
     /// カーソル位置)はその深度を基準にする。</summary>
     private WriteableBitmap ApplyDepthDisplayOverlay(WriteableBitmap composite)
     {
-        if (!_depthBlurEnabled || _depthComputing || _depthMap is not { } dm) return composite;
+        if (!_depthBlurEnabled || _depthMap is not { } dm) return composite;
         int w = composite.PixelWidth, h = composite.PixelHeight;
         if (w <= 0 || h <= 0) return composite;
 
-        if (_depthShowMap) return DepthMapVisualization(dm, w, h);
+        if (_depthShowMap) return DepthMapVisualization(dm, w, h, DepthViewRect());
 
         if (_colorPickTarget != ColorPickTarget.DepthFocus) return composite;
 
-        return FocusAssistOverlay(composite, dm, _depthFocusPreview ?? _depthFocus, _depthStrength);
+        return FocusAssistOverlay(composite, dm, _depthFocusPreview ?? _depthFocus, _depthStrength, DepthViewRect());
     }
 
     /// <summary>フォーカス選択の補助表示: 実際のボケ量(CoC = |深度 − ピント| × 傾き、
     /// ぼかしシェーダと同じ slope = 強さ/20)に比例して連続的に暗くする ── バンドの
     /// しきい値が無いので境界線が出ず、見た目がそのままボケの効き方になる。
     /// 深度マップは拡大由来のジャギを消すため軽くぼかしてから使う。表示専用・縮小コピー。</summary>
-    private static WriteableBitmap FocusAssistOverlay(WriteableBitmap src, DepthMap dm, double focus, double strength)
+    private static WriteableBitmap FocusAssistOverlay(WriteableBitmap src, DepthMap dm, double focus, double strength,
+        (double U, double V, double W, double H) view)
     {
         const int cap = 1400;
         BitmapSource s = src;
@@ -143,12 +177,12 @@ public partial class ControlPanelWindow
 
         for (int y = 0; y < h; y++)
         {
-            double fv = h <= 1 ? 0 : (double)y / (h - 1) * (dm.Height - 1);
+            double fv = (view.V + (h <= 1 ? 0 : (double)y / (h - 1)) * view.H) * (dm.Height - 1);
             int y0 = (int)fv, y1 = Math.Min(y0 + 1, dm.Height - 1);
             double ty = fv - y0;
             for (int x = 0; x < w; x++)
             {
-                double fu = w <= 1 ? 0 : (double)x / (w - 1) * (dm.Width - 1);
+                double fu = (view.U + (w <= 1 ? 0 : (double)x / (w - 1)) * view.W) * (dm.Width - 1);
                 int x0 = (int)fu, x1 = Math.Min(x0 + 1, dm.Width - 1);
                 double tx = fu - x0;
                 double top = depth[y0 * dm.Width + x0] + (depth[y0 * dm.Width + x1] - depth[y0 * dm.Width + x0]) * tx;
@@ -203,8 +237,8 @@ public partial class ControlPanelWindow
         UpdateComparisonPreview(ApplyDepthDisplayOverlay(clean), _lastBeforeComposite);
     }
 
-    /// <summary>現在の合成結果から深度マップを計算してキャッシュする。計算用のレンダーは
-    /// 深度ぼかしを一時的に切って(素の合成を推定入力にするため)行う。
+    /// <summary>現在の合成結果から深度マップを計算してキャッシュする。入力は通常レンダーが
+    /// 残した <see cref="_depthInput"/> なので、計算中もプレビューのぼかしは消えない。
     /// <paramref name="auto"/> が true のときは成功時の通知トーストを出さない
     /// (編集中に繰り返し走るため)。</summary>
     public async Task ComputeDepthMapAsync(bool auto = false)
@@ -236,25 +270,29 @@ public partial class ControlPanelWindow
                 }
             }
 
-            // _depthComputing の間 ApplyDepthBlurToComposite はぼかしを挟まないので
-            // _lastComposite は素の合成になる。
-            await RenderCompositePreview();
-            var source = _lastComposite;
+            // 最新の合成が反映されるまでレンダーする(途中で別のレンダーに置き換わると
+            // 入力が更新されないので数回まで)。
+            for (int i = 0; i < 3 && _depthInput?.Generation != _depthStaleGeneration; i++)
+                await RenderCompositePreview();
 
-            if (source is not { PixelWidth: > 0, PixelHeight: > 0 })
+            if (_depthInput is not { } input)
             {
                 ShowCompositeSaveStatus("合成結果を取得できませんでした。", success: false);
                 return;
             }
 
-            int w = source.PixelWidth, h = source.PixelHeight;
+            int w = input.Image.PixelWidth, h = input.Image.PixelHeight;
             var pixels = new byte[w * 4 * h];
-            source.CopyPixels(pixels, w * 4, 0);
+            input.Image.CopyPixels(pixels, w * 4, 0);
             bool hp = _depthHighPrecision;
 
             // ここで撮った合成に対する推定。以降に合成が変わったら結果は古い。
-            int genAtCapture = _depthStaleGeneration;
-            var map = await Task.Run(() => _depthEstimator!.Estimate(pixels, w, h, hp));
+            int genAtCapture = input.Generation;
+            var map = await Task.Run(() =>
+            {
+                var estimated = _depthEstimator!.Estimate(pixels, w, h, hp);
+                return input.Avatar is { } avatar ? estimated?.SplitByAvatar(avatar, w, h) : estimated;
+            });
             if (map is null)
             {
                 ShowCompositeSaveStatus("深度の推定に失敗しました。", success: false);
@@ -348,18 +386,21 @@ public partial class ControlPanelWindow
 
     private async void DepthBlurEnableButton_Click(object sender, RoutedEventArgs e)
     {
+        _undo.BeginChange(); // オン/オフを1 Undo ステップに
         _depthBlurEnabled = !_depthBlurEnabled;
+        _undo.CommitChange();
         RefreshDepthBlurUi();
 
         if (!_depthBlurEnabled)
         {
+            _depthInput = null;
             if (_colorPickTarget == ColorPickTarget.DepthFocus)
                 BeginColorPick(ColorPickTarget.DepthFocus); // 同じ対象で呼ぶと解除される
             DepthRerender();
             return;
         }
 
-        if (_depthMap is null && _photoPixelBuffer is not null)
+        if ((_depthMap is null || _depthMapStale) && _photoPixelBuffer is not null)
             await ComputeDepthMapAsync();
         else
             DepthRerender();
@@ -376,9 +417,12 @@ public partial class ControlPanelWindow
 
     private void DepthHighPrecisionButton_Click(object sender, RoutedEventArgs e)
     {
+        _undo.BeginChange();
         _depthHighPrecision = !_depthHighPrecision;
+        _undo.CommitChange();
         if (_depthMap is not null) _depthMapStale = true; // 精度変更は再計算が要る
         RefreshDepthBlurUi();
+        ScheduleDepthAutoRecompute();
     }
 
     private void DepthShowMapButton_Click(object sender, RoutedEventArgs e)

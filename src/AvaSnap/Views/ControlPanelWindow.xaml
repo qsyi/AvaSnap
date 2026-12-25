@@ -2368,7 +2368,7 @@
                              「分割時の余白」は各継ぎ目で左右あわせてその px 分だけ内容を
                              落とす(= 隣り合う画像の間に空きができる)。ファイル名は
                              <選んだ名前>_1.png .. _N.png。 -->
-                        <StackPanel Orientation="Horizontal">
+                        <WrapPanel>
                             <TextBlock Text="分割" Style="{StaticResource SliderRowLabel}" Width="Auto"
                                        VerticalAlignment="Center" Margin="0,0,6,0" Opacity="0.7" />
                             <RadioButton x:Name="Split1" GroupName="SplitCount" Content="なし" Tag="1" IsChecked="True"
@@ -2389,7 +2389,19 @@
                                      TextChanged="SplitGapBox_TextChanged" />
                             <TextBlock x:Name="SplitGapUnit" Text="px" Style="{StaticResource SliderRowLabel}" Width="Auto"
                                        VerticalAlignment="Center" Margin="2,0,0,0" Opacity="0.7" />
-                        </StackPanel>
+                            <!-- Tag = 保存画像の長辺(px)。0 = 原寸。元より大きくはしない。 -->
+                            <StackPanel Orientation="Horizontal" Margin="16,0,0,0">
+                                <TextBlock Text="保存サイズ" Style="{StaticResource SliderRowLabel}" Width="Auto"
+                                           VerticalAlignment="Center" Margin="0,0,6,0" Opacity="0.7" />
+                                <ComboBox x:Name="SaveSizeCombo" Style="{StaticResource CompactComboBox}" MinWidth="90"
+                                          SelectedIndex="0" SelectionChanged="SaveSizeCombo_SelectionChanged">
+                                    <ComboBoxItem Content="原寸" Tag="0" />
+                                    <ComboBoxItem Content="長辺 3840px" Tag="3840" />
+                                    <ComboBoxItem Content="長辺 1920px" Tag="1920" />
+                                    <ComboBoxItem Content="長辺 1200px" Tag="1200" ToolTip="キャンバス比率「VRCサムネ用」なら 1200×900" />
+                                </ComboBox>
+                            </StackPanel>
+                        </WrapPanel>
                         <!-- 2行目: 保存ボタン + 結果ステータス + フォルダを開く -->
                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                             <Button x:Name="SaveCompositeButton" Style="{StaticResource PillButton}"
@@ -3813,7 +3825,7 @@
                                              extraction ・明色/・暗色 (see GpuToneGradient.TryDetectColors);
                                              overwrites whatever manual colors are currently set. -->
                                         <Button Grid.Column="3" x:Name="ToneGradientAutoDetectButton" Style="{StaticResource SecondaryPillButton}"
-                                                Padding="8,4" Margin="6,0,0,0" Click="ToneGradientAutoDetectButton_Click" ToolTip="写真から明色/暗色を自動で判定し直します">
+                                                Padding="8,4" Margin="6,0,0,0" Click="ToneGradientAutoDetectButton_Click" ToolTip="写真から明色/暗色を自動で判定し直します。色を手動で変えたあとは、これを押すまで自動判定は止まります">
                                             <TextBlock Text="自動判定" FontSize="12" />
                                         </Button>
                                     </Grid>
@@ -3832,8 +3844,8 @@
                                                  TextChanged="ToneGradientDirectionBox_TextChanged" GotFocus="Field_GotFocus" LostFocus="Field_LostFocus" />
                                     </Grid>
                                     <!-- ・明色/・暗色: same swatch-bar+eyedropper+hex UI as every
-                                         other color row (・色 above). Manual, no longer recomputed
-                                         every render; see ToneGradientAutoDetectButton above and
+                                         other color row (・色 above). Not recomputed every render
+                                         (only on photo load, until edited by hand); see ToneGradientAutoDetectButton above and
                                          GpuToneGradient.TryDetectColors. -->
                                     <Grid Margin="0,0,0,4">
                                         <Grid.ColumnDefinitions>
@@ -4293,20 +4305,29 @@
                                 <Button Grid.Column="1" Content="画像を追加" Style="{StaticResource SecondaryPillButton}"
                                         FontSize="13" Padding="14,6" Click="AddDecalButton_Click" />
                             </Grid>
-                            <!-- 図形デカールは「枠線」のみ(ShapeRasterizer)。追加後は
-                                 画像デカールと同じ配置モードに乗り、角=アス比固定の
-                                 拡縮 / 辺=その軸だけ変更、で編集する。下の図形プロパティ
-                                 (色/太さ)も参照。 -->
-                            <Button x:Name="AddRectangleFrameDecalButton" HorizontalAlignment="Left" Margin="0,0,0,8"
-                                    Style="{StaticResource SecondaryPillButton}" FontSize="13" Padding="14,6"
-                                    Click="AddRectangleFrameDecal_Click" ToolTip="写真の縁取り用の枠線を追加">
-                                <StackPanel Orientation="Horizontal">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,6,0">
-                                        <Rectangle Width="16" Height="13" Stroke="White" StrokeThickness="2" />
-                                    </Viewbox>
-                                    <TextBlock Text="枠線を追加" />
-                                </StackPanel>
-                            </Button>
+                            <!-- 図形デカール(枠線・シール・紙・網点など。DecalShapes.All)。追加後は
+                                 画像デカールと同じ配置モードに乗る。タイルはコード側で
+                                 初回に開いたとき作る。 -->
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button x:Name="AddShapeDecalButton" Margin="0,0,8,0"
+                                        Style="{StaticResource SecondaryPillButton}" FontSize="13" Padding="14,6"
+                                        Content="図形を追加" Click="AddShapeDecalButton_Click" />
+                                <Button x:Name="AddTextDecalButton"
+                                        Style="{StaticResource SecondaryPillButton}" FontSize="13" Padding="14,6"
+                                        Content="セリフを追加" Click="AddTextDecalButton_Click" />
+                            </StackPanel>
+                            <Popup x:Name="AddTextDecalPopup" PlacementTarget="{Binding ElementName=AddTextDecalButton}"
+                                   Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                <Border Style="{StaticResource Card}" Padding="8">
+                                    <UniformGrid x:Name="TextDecalTiles" Columns="3" />
+                                </Border>
+                            </Popup>
+                            <Popup x:Name="AddShapeDecalPopup" PlacementTarget="{Binding ElementName=AddShapeDecalButton}"
+                                   Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                <Border Style="{StaticResource Card}" Padding="8">
+                                    <UniformGrid x:Name="ShapeDecalTiles" Columns="5" />
+                                </Border>
+                            </Popup>
                             <!-- デカール(画像/枠線とも)配置中に表示。個別の不透明度。 -->
                             <Grid x:Name="DecalOpacityRow" Visibility="Collapsed" Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
@@ -4327,6 +4348,84 @@
                                  色UIはアプリ内の他ピッカーと同じ色相環+明度+hex+
                                  スポイト+プリセット。 -->
                             <StackPanel x:Name="ShapeDecalPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                                <!-- セリフ系の図形だけに出す入力欄(UpdateDecalTextPanel)。 -->
+                                <StackPanel x:Name="DecalTextPanel" Visibility="Collapsed">
+                                    <Grid x:Name="DecalNameRow" Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="60" /><ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="名前" Style="{StaticResource SliderRowLabel}" Width="60" ToolTip="空にすると名前の札も消えます" />
+                                        <TextBox Grid.Column="1" x:Name="DecalNameBox" Style="{StaticResource ModernTextBox}" FontSize="13" Margin="8,0,0,0"
+                                                 ToolTip="空にすると名前の札も消えます" TextChanged="DecalNameBox_TextChanged"
+                                                 GotKeyboardFocus="DecalText_GotKeyboardFocus" LostKeyboardFocus="DecalText_LostKeyboardFocus" />
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="60" /><ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="文字" Style="{StaticResource SliderRowLabel}" Width="60" VerticalAlignment="Top" Margin="0,7,0,0" />
+                                        <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                            <TextBox x:Name="DecalTextBox" Style="{StaticResource ModernTextBox}" FontSize="13"
+                                                     AcceptsReturn="True" TextWrapping="Wrap" MinLines="2" MaxLines="6" VerticalScrollBarVisibility="Auto"
+                                                     TextChanged="DecalTextBox_TextChanged"
+                                                     GotKeyboardFocus="DecalText_GotKeyboardFocus" LostKeyboardFocus="DecalText_LostKeyboardFocus" />
+                                            <TextBlock x:Name="DecalTextHint" Text="1行が1つのボタンになります" FontSize="12" Margin="2,4,0,0"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="60" /><ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="フォント" Style="{StaticResource SliderRowLabel}" Width="60" />
+                                        <Button Grid.Column="1" x:Name="DecalFontButton" Style="{StaticResource SecondaryPillButton}" HorizontalAlignment="Left"
+                                                Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                                FontSize="13" Padding="14,5" Margin="8,0,0,0" Click="DecalFontButton_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock x:Name="DecalFontButtonText" MaxWidth="220" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                <TextBlock Text="&#9662;" FontSize="10" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryBrush}" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Popup x:Name="DecalFontPopup" PlacementTarget="{Binding ElementName=DecalFontButton}"
+                                               Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                                            <Border Style="{StaticResource Card}" Padding="4">
+                                                <ListBox x:Name="DecalFontList" Width="280" Height="320" Background="Transparent" BorderThickness="0"
+                                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                                         SelectionChanged="DecalFontList_SelectionChanged">
+                                                    <ListBox.ItemContainerStyle>
+                                                        <Style TargetType="ListBoxItem">
+                                                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                                                            <Setter Property="Template">
+                                                                <Setter.Value>
+                                                                    <ControlTemplate TargetType="ListBoxItem">
+                                                                        <Border x:Name="Bg" Background="Transparent" CornerRadius="6" Padding="8,5">
+                                                                            <ContentPresenter />
+                                                                        </Border>
+                                                                        <ControlTemplate.Triggers>
+                                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource PrimaryTintBrush}" />
+                                                                            </Trigger>
+                                                                            <Trigger Property="IsSelected" Value="True">
+                                                                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource PrimaryTintHoverBrush}" />
+                                                                            </Trigger>
+                                                                        </ControlTemplate.Triggers>
+                                                                    </ControlTemplate>
+                                                                </Setter.Value>
+                                                            </Setter>
+                                                        </Style>
+                                                    </ListBox.ItemContainerStyle>
+                                                    <ListBox.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <TextBlock Text="{Binding Label}" FontFamily="{Binding Preview}" FontSize="15" Height="22"
+                                                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                        </DataTemplate>
+                                                    </ListBox.ItemTemplate>
+                                                </ListBox>
+                                            </Border>
+                                        </Popup>
+                                    </Grid>
+                                </StackPanel>
                                 <Grid Margin="0,0,0,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="60" />
@@ -4334,10 +4433,10 @@
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="図形の色" Style="{StaticResource SliderRowLabel}" Width="60"
-                                               VerticalAlignment="Center" ToolTip="図形の色を選択" />
+                                    <TextBlock Grid.Column="0" Text="色" Style="{StaticResource SliderRowLabel}" Width="60"
+                                               VerticalAlignment="Center" ToolTip="色を選択" />
                                     <Button Grid.Column="1" x:Name="ShapeDecalColorButton" Style="{StaticResource ColorSwatchBarButton}"
-                                            Click="ShapeDecalColorButton_Click" ToolTip="図形の色を選択">
+                                            Click="ShapeDecalColorButton_Click" ToolTip="色を選択">
                                         <Border x:Name="ShapeDecalColorSwatch" CornerRadius="5"
                                                 Background="White" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1" />
                                     </Button>
@@ -4352,7 +4451,7 @@
                                            Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
                                         <Border Style="{StaticResource Card}" Padding="12" Width="220">
                                             <StackPanel>
-                                                <TextBlock Text="図形の色" Style="{StaticResource SectionHeader}" />
+                                                <TextBlock Text="色" Style="{StaticResource SectionHeader}" />
                                                 <UniformGrid Columns="4" Margin="0,0,0,10">
                                                     <Button Style="{StaticResource ColorPresetButton}" Background="#FFFFFF" Tag="#FFFFFF" Click="ShapeDecalColorPreset_Click" ToolTip="白" />
                                                     <Button Style="{StaticResource ColorPresetButton}" Background="#000000" Tag="#000000" Click="ShapeDecalColorPreset_Click" ToolTip="黒" />
@@ -4374,7 +4473,7 @@
                                                     </Grid>
                                                     <Slider x:Name="ShapeDecalColorValueSlider" Style="{StaticResource BrightnessSliderVertical}"
                                                             Height="140" Margin="12,0,0,0" Minimum="0" Maximum="100" ToolTip="明度"
-                                                            PreviewMouseLeftButtonDown="Field_MouseDown" PreviewMouseLeftButtonUp="Field_MouseUp"
+                                                            PreviewMouseLeftButtonDown="PhotoColorSliderMouseDown" PreviewMouseLeftButtonUp="PhotoColorSliderMouseUp"
                                                             ValueChanged="ShapeDecalColorValueSlider_ValueChanged" />
                                                 </StackPanel>
                                                 <Border x:Name="ShapeDecalColorPreviewLarge" Height="28" CornerRadius="6"
@@ -4385,19 +4484,46 @@
                                 </Grid>
                                 <Grid x:Name="ShapeDecalStrokeRow" Margin="0,0,0,4">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="60" />
+                                        <ColumnDefinition Width="Auto" MinWidth="60" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="線の太さ" Style="{StaticResource SliderRowLabel}" Width="60"
-                                               VerticalAlignment="Center" ToolTip="短辺に対する線幅(%)" />
+                                    <TextBlock Grid.Column="0" x:Name="ShapeDecalAmountLabel" Text="線の太さ" Style="{StaticResource SliderRowLabel}" Width="Auto"
+                                               VerticalAlignment="Center" />
                                     <Slider Grid.Column="1" x:Name="ShapeDecalStrokeSlider" Margin="8,0,0,0" Minimum="0.5" Maximum="20"
                                             VerticalAlignment="Center"
-                                            PreviewMouseLeftButtonDown="Field_MouseDown" PreviewMouseLeftButtonUp="Field_MouseUp"
+                                            PreviewMouseLeftButtonDown="PhotoColorSliderMouseDown" PreviewMouseLeftButtonUp="PhotoColorSliderMouseUp"
                                             ValueChanged="ShapeDecalStrokeSlider_ValueChanged" />
                                     <TextBlock Grid.Column="2" Text="%" Style="{StaticResource SliderRowLabel}" Width="Auto"
                                                VerticalAlignment="Center" Margin="6,0,0,0" />
                                 </Grid>
+                                <!-- 角度と幅を決められる種類(吹き出し・網点)だけに出す(UpdateDecalPairRows)。 -->
+                                <StackPanel x:Name="DecalPairRows" Visibility="Collapsed" Margin="0,6,0,4">
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="18" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="DecalAngleLabel" Style="{StaticResource SliderRowLabel}" Width="78" />
+                                        <Slider Grid.Column="1" x:Name="DecalAngleSlider" Margin="8,0,0,0" Minimum="0" Maximum="360" VerticalAlignment="Center"
+                                                PreviewMouseLeftButtonDown="PhotoColorSliderMouseDown" PreviewMouseLeftButtonUp="PhotoColorSliderMouseUp"
+                                                ValueChanged="DecalPairSlider_ValueChanged" />
+                                        <TextBox Grid.Column="2" x:Name="DecalAngleBox" Style="{StaticResource SliderRowBox}" TextChanged="DecalPairBox_TextChanged"
+                                                 GotFocus="Field_GotFocus" LostFocus="DecalPairBox_LostFocus" />
+                                        <TextBlock Grid.Column="3" Text="°" Style="{StaticResource SliderRowLabel}" Width="Auto" Margin="6,0,0,0" />
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="18" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="DecalWidthLabel" Style="{StaticResource SliderRowLabel}" Width="78" />
+                                        <Slider Grid.Column="1" x:Name="DecalWidthSlider" Margin="8,0,0,0" Minimum="0" Maximum="100" VerticalAlignment="Center"
+                                                PreviewMouseLeftButtonDown="PhotoColorSliderMouseDown" PreviewMouseLeftButtonUp="PhotoColorSliderMouseUp"
+                                                ValueChanged="DecalPairSlider_ValueChanged" />
+                                        <TextBox Grid.Column="2" x:Name="DecalWidthBox" Style="{StaticResource SliderRowBox}" TextChanged="DecalPairBox_TextChanged"
+                                                 GotFocus="Field_GotFocus" LostFocus="DecalPairBox_LostFocus" />
+                                        <TextBlock Grid.Column="3" Text="%" Style="{StaticResource SliderRowLabel}" Width="Auto" Margin="6,0,0,0" />
+                                    </Grid>
+                                </StackPanel>
                             </StackPanel>
                             <TextBlock Text="右にあるほど手前に表示されます。ドラッグで並べ替え、「アバター」より左に動かすとアバターの後ろに配置されます。"
                                        FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"

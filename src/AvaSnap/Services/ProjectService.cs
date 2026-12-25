@@ -42,6 +42,8 @@ public sealed class ProjectDto
     // ---- 保存設定 ----
     public int SplitCount { get; set; } = 1;
     public int SplitGapPx { get; set; }
+    /// <summary>保存画像の長辺(px)。0 = 原寸。</summary>
+    public int SaveLongEdge { get; set; }
 
     /// <summary>ホーム一覧用の小さなプレビュー(JPEG を Base64 で埋め込み)。
     /// サイドカーファイルを作らず .avasnap 単体で持ち運べるようにするため。</summary>
@@ -72,7 +74,8 @@ public sealed record DecalDto(
     string? SourcePath,
     double X, double Y, double Width, double Height, double Rotation,
     bool IsFrame, byte ColorR, byte ColorG, byte ColorB, double StrokePercent,
-    double Opacity);
+    double Opacity,
+    DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null);
 
 /// <summary>一覧表示用のプロジェクトの要約(パス・名前・更新時刻・プレビュー JPEG バイト列)。</summary>
 public sealed record ProjectInfo(string Path, string Name, DateTime ModifiedUtc, byte[]? PreviewJpeg);
@@ -87,8 +90,9 @@ public static class ProjectService
     /// <summary>Projects フォルダ内の .avasnap を新しい順に最大 <paramref name="max"/> 件。
     /// まず安価な更新時刻で並べて上位だけを開く(全件フルパースしない)。1つのファイルが
     /// 一時的に読めなくても(保存直後のロック・AV スキャン等)そのファイルは最小情報の
-    /// まま残す ── 一覧が丸ごと消えないように。</summary>
-    public static IReadOnlyList<ProjectInfo> ListProjects(int max = 10)
+    /// まま残す ── 一覧が丸ごと消えないように。<paramref name="include"/> のファイルは、
+    /// 古くても(別のフォルダにあっても)必ず入れる。</summary>
+    public static IReadOnlyList<ProjectInfo> ListProjects(int max = 10, string? include = null)
     {
         string[] files;
         try
@@ -104,6 +108,9 @@ public static class ProjectService
             .OrderByDescending(t => t.Mtime)
             .Take(Math.Max(0, max))
             .ToList();
+        if (include is not null && File.Exists(include)
+            && !recent.Any(t => string.Equals(t.Path, include, StringComparison.OrdinalIgnoreCase)))
+            recent.Add((include, SafeMtime(include)));
 
         var list = new List<ProjectInfo>(recent.Count);
         foreach (var (p, mtime) in recent)
@@ -138,7 +145,21 @@ public static class ProjectService
         catch (UnauthorizedAccessException) { return DateTime.MinValue; }
     }
 
-    /// <summary><paramref name="days"/> 日以上更新のない .avasnap をゴミ箱へ移す(元に戻せる)。
+    /// <summary>開いた(編集はしていない)ことを更新時刻に残す。<see cref="PruneOlderThan"/> は
+    /// 更新時刻で古さを決めるので、見るだけのプロジェクトも片付けられないようにする。
+    /// Projects フォルダの外のファイルには触らない。</summary>
+    public static void MarkOpened(string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (string.Equals(Path.GetDirectoryName(full), ProjectsDir, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                File.SetLastWriteTimeUtc(full, DateTime.UtcNow);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+    }
+
+    /// <summary><paramref name="days"/> 日以上開いても編集してもいない(= 更新時刻の古い).avasnap をゴミ箱へ移す(元に戻せる)。
     /// 起動時に1回だけ呼ぶ想定。中身は開かず更新時刻だけで判定する。</summary>
     public static void PruneOlderThan(int days)
     {
@@ -214,7 +235,8 @@ public static class ProjectService
         return path;
     }
 
-    public static void Save(ProjectDto dto, string path)
+    /// <summary>書き出せたら true。失敗しても元のファイルは壊さない。</summary>
+    public static bool Save(ProjectDto dto, string path)
     {
         var tmp = path + ".tmp";
         try
@@ -229,11 +251,12 @@ public static class ProjectService
                 try { File.Move(tmp, path, overwrite: true); break; }
                 catch (IOException) when (attempt < 4) { Thread.Sleep(40); }
             }
+            return true;
         }
         catch
         {
-            // ベストエフォート。保存に失敗しても編集は続行できる。
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } // .avasnap 以外を残さない
+            return false;
         }
     }
 

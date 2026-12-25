@@ -103,6 +103,11 @@ public partial class App : Application
         }
         _overlayWindow.InitializeCameraVisibility();
 
+        // ウィンドウ生成時に古いプロジェクトの整理が裏で始まるので、これから開くファイルが
+        // 片付けられないよう先に印を付ける。
+        foreach (var arg in e.Args)
+            if (arg.EndsWith(ProjectService.Extension, StringComparison.OrdinalIgnoreCase)) ProjectService.MarkOpened(arg);
+
         _controlPanelWindow = new ControlPanelWindow(_state, _overlayWindow, _undoManager, _oscListener, _screenshotWatcher, _unityCameraGuide);
         _controlPanelWindow.Closed += (_, _) => Shutdown();
         _controlPanelWindow.Show();

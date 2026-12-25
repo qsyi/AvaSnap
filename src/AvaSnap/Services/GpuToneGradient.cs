@@ -11,7 +11,7 @@ public static class GpuToneGradient
 {
     /// <summary>DX12 対応 GPU が無ければ false(<paramref name="pixels"/> は不変)。
     /// lightR/G/B・darkR/G/B は勾配の両端色。毎回の自動計算はしない
-    /// (自動判定は <see cref="TryDetectColors"/> を「自動判定」ボタンが明示的に呼ぶ)。</summary>
+    /// (自動判定は写真の読み込み時と「自動判定」ボタンが <see cref="TryDetectColors"/> を呼ぶ)。</summary>
     public static bool TryApply(byte[] pixels, int stride, int width, int height, double amount, double rotationDegrees,
         byte lightR, byte lightG, byte lightB, byte darkR, byte darkG, byte darkB)
     {
@@ -58,7 +58,7 @@ public static class GpuToneGradient
     }
 
     /// <summary>画像全体の加重平均から明色/暗色を推定する一回きりの処理。以前は毎
-    /// レンダー走っていたが、今は「自動判定」ボタンからのみ呼ばれ、結果はユーザーが
+    /// レンダー走っていたが、今は写真の読み込み時と「自動判定」ボタンから呼ばれ、結果はユーザーが
     /// 編集できる明色/暗色フィールドになる。GPU が無ければ out は白/黒既定のまま false。</summary>
     public static bool TryDetectColors(byte[] pixels, int stride, int width, int height,
         out byte lightR, out byte lightG, out byte lightB, out byte darkR, out byte darkG, out byte darkB)

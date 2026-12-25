@@ -7,8 +7,8 @@ using AvaSnap.Services;
 
 namespace AvaSnap.Views;
 
-// ---- 図形デカール: 画像ファイルを使わず、コード側で「枠線」(写真の縁取り)を
-//      ラスタライズして DecalLayer.Pixels へ流し込む(ShapeRasterizer)。
+// ---- 図形デカール: 画像ファイルを使わず、コード側で描いた図形(枠線・シール・
+//      紙・網点など。種類は DecalShapes.All)を DecalLayer.Pixels へ流し込む。
 //      追加後は通常の画像デカールと同じ配置モード(移動+回転ギズモ、レイヤー
 //      並べ替え、アバター前後)に乗る。違いは (1) DecalLayer.IsFrame、
 //      (2) リサイズは 角=アス比固定 / 辺=その軸だけ変更(DecalHandle_MouseMove
@@ -19,54 +19,112 @@ namespace AvaSnap.Views;
 //      TryParseHexColor)を再利用する。永続化/Undo 対象外なのも画像デカールと同じ。 ----
 public partial class ControlPanelWindow
 {
-    /// <summary>追加直後の枠線デカールのサイズ = キャンバスの何割か。
-    /// 「最大状態からちょっと小さく」出しておき、端まではドラッグで広げられる。</summary>
-    private const double NewFrameCanvasFraction = 0.9;
+    /// <summary>「図形を追加」: 実際の見た目を並べたタイルから選ばせる。</summary>
+    private void AddShapeDecalButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (ShapeDecalTiles.Children.Count == 0)
+            foreach (var spec in DecalShapes.All.Where(s => !s.HasText)) ShapeDecalTiles.Children.Add(BuildShapeTile(spec));
+        AddShapeDecalPopup.IsOpen = true;
+    }
 
-    /// <summary>追加直後の枠線の線幅(短辺に対する%)。「細い枠」の既定値。</summary>
-    private const double NewFrameStrokePercent = 1.5;
+    private Button BuildShapeTile(DecalShapeSpec spec)
+    {
+        // 小さいタイルでも特徴が見えるよう、細い線や点は太らせて描く。
+        bool fine = spec.StaysInCanvas || spec.Shape == DecalShape.HalftoneFade;
+        double amount = fine ? Math.Min(spec.AmountMax, spec.Amount * 3) : spec.Amount;
+        double tw = spec.Square ? 104 : 152, th = spec.Square ? 104 : Math.Clamp(152 * spec.HeightFraction / spec.WidthFraction * 9 / 16, 30, 86);
+        ImageAdjustment.PixelBuffer pixels;
+        if (spec.HasText)
+        {
+            // 小さいタイルでも文字の雰囲気が分かるよう、正方形に近いキャンバスに置いた形を縮めて見せる。
+            var (w, h, size) = InitialTextLayout(spec, 1100, 1080, spec.Sample!);
+            pixels = ShapeRasterizer.Rasterize(spec.Shape, (int)w, (int)h, spec.Color, size, spec.Sample);
+        }
+        else pixels = ShapeRasterizer.Rasterize(spec.Shape, (int)tw, (int)th, spec.Color, amount);
 
-    // 図形デカールは「枠線(RectangleFrame)」のみ。
-    private void AddRectangleFrameDecal_Click(object sender, RoutedEventArgs e)
+        var stack = new StackPanel { Width = 88 };
+        stack.Children.Add(new Border
+        {
+            Height = 60, CornerRadius = new CornerRadius(6), Padding = new Thickness(5),
+            Background = new SolidColorBrush(Color.FromRgb(60, 60, 68)), // 白い図形も見える下地
+            Child = new Image { Source = MakeShapeThumbnail(pixels), Stretch = Stretch.Uniform },
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = spec.Name, FontSize = 11, Margin = new Thickness(0, 4, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Foreground = (Brush)FindResource("TextPrimaryBrush"),
+        });
+        var button = new Button
+        {
+            Style = (Style)FindResource("ProjectCardButton"),
+            Content = stack,
+            Margin = new Thickness(3),
+        };
+        button.Click += (_, _) =>
+        {
+            AddShapeDecalPopup.IsOpen = AddTextDecalPopup.IsOpen = false;
+            AddShapeDecal(spec);
+        };
+        return button;
+    }
+
+    private void AddShapeDecal(DecalShapeSpec spec)
     {
         if (_photoPixelBuffer is not { } photo) return;
 
+        EndDecalTextEdit(); // 前のデカールの入力は別の Undo ステップにする
         _undo.BeginChange(); // 追加(+未確定枠の入れ替え)を1 Undo ステップに
 
-        // 確定前(配置モード中)に再度押したら、まだ確定していない枠線デカールは
-        // 破棄してから追加し直す(RemoveDecal の Begin/Commit はこの外側にネスト
-        // されて1ステップにまとまる)。
-        if (_isDecalPlacementModeActive && _placingDecal is { IsFrame: true } pending)
-            RemoveDecal(pending);
+        // 縁取りは重ねて使わないので、追加したばかりの未確定の縁取りは入れ替える。
+        // それ以外(シール等)は配置中のものを確定して、続けて追加できるようにする。
+        if (_isDecalPlacementModeActive && _placingDecal is { } placing)
+        {
+            if (!_editingExistingDecal && placing.StaysInCanvas && spec.StaysInCanvas) RemoveDecal(placing);
+            else ExitDecalPlacementMode();
+        }
 
         var crop = GetDisplayedCropRect(photo.Width, photo.Height);
-
-        // 「最大状態からちょっと小さく」= キャンバスの 90%(写真の縁取り用途)。
-        // 追加後すぐキャンバス端までドラッグでき、それ以上は出せない
-        // (DecalHandle_MouseMove / TryContinueDecalBodyDrag のクランプ)。
-        double w = crop.Width * NewFrameCanvasFraction, h = crop.Height * NewFrameCanvasFraction;
-        double stroke = NewFrameStrokePercent;
-
-        var color = Colors.White;
-        var (rw, rh) = ShapeRasterizer.RasterSizeFor(w, h);
-        var pixels = ShapeRasterizer.RasterizeFrame(rw, rh, color, stroke);
+        double shorter = Math.Min(crop.Width, crop.Height);
+        double w = (spec.Square ? shorter : crop.Width) * spec.WidthFraction;
+        double h = (spec.Square ? shorter : crop.Height) * spec.HeightFraction;
+        double amount = spec.Amount;
+        // 続けて追加するときは、直前に使った名前とフォントを引き継ぐ。
+        var text = spec.Sample is { } sample
+            ? sample with { Name = spec.HasName ? _lastDecalName ?? sample.Name : "", Font = _lastDecalFont }
+            : null;
+        if (text is not null) (w, h, amount) = InitialTextLayout(spec, crop.Width, crop.Height, text);
+        var (rw, rh) = ShapeRasterizer.RasterSizeFor(w, h, spec.Shape);
+        var pixels = ShapeRasterizer.Rasterize(spec.Shape, rw, rh, spec.Color, amount, text, spec.Fade);
 
         var decal = new DecalLayer
         {
             Pixels = pixels,
             Thumbnail = MakeShapeThumbnail(pixels),
             X = crop.Left + crop.Width / 2 - w / 2,
-            Y = crop.Top + crop.Height / 2 - h / 2,
+            Y = spec.AlignBottom ? crop.Top + crop.Height - h - shorter * spec.BottomMargin : crop.Top + crop.Height / 2 - h / 2,
             Width = w,
             Height = h,
+            Rotation = spec.Rotation,
             IsFrame = true,
-            ShapeColor = color,
-            ShapeStrokePercent = stroke,
+            Shape = spec.Shape,
+            ShapeColor = spec.Color,
+            ShapeStrokePercent = amount,
+            Text = text,
+            Fade = spec.Fade,
         };
-        _decalLayerOrder.Add(decal);
+        if (spec.HasTail)
+        {
+            // 中央だとアバターに重なるので、しっぽが中央を向く右上に置く。
+            decal.X = crop.Left + crop.Width - w - shorter * 0.03;
+            decal.Y = crop.Top + shorter * 0.03;
+        }
+        if (spec.BehindAvatar) _decalLayerOrder.Insert(_decalLayerOrder.IndexOf(null), decal);
+        else _decalLayerOrder.Add(decal);
         RebuildDecalStrip();
         EnterDecalPlacementMode(decal); // ここから UpdateShapeDecalPanel() も呼ばれる
         _undo.CommitChange();
+        if (text is not null) FocusDecalText();
     }
 
     /// <summary>今のサイズ/色/太さで図形バッファを焼き直して差し替える。
@@ -74,8 +132,8 @@ public partial class ControlPanelWindow
     private void RerasterizeShapeDecal(DecalLayer decal)
     {
         if (!decal.IsFrame) return;
-        var (rw, rh) = ShapeRasterizer.RasterSizeFor(decal.Width, decal.Height);
-        decal.Pixels = ShapeRasterizer.RasterizeFrame(rw, rh, decal.ShapeColor, decal.ShapeStrokePercent);
+        var (rw, rh) = ShapeRasterizer.RasterSizeFor(decal.Width, decal.Height, decal.Shape);
+        decal.Pixels = ShapeRasterizer.Rasterize(decal.Shape, rw, rh, decal.ShapeColor, decal.ShapeStrokePercent, decal.Text, decal.Fade);
         decal.Thumbnail = MakeShapeThumbnail(decal.Pixels);
         RebuildDecalStrip();
         ScheduleCompositeRender();
@@ -83,7 +141,9 @@ public partial class ControlPanelWindow
 
     private static BitmapSource MakeShapeThumbnail(ImageAdjustment.PixelBuffer buffer)
     {
-        var small = ImageAdjustment.Downscale(buffer, 128);
+        double shrink = Math.Min(1.0, 160.0 / Math.Max(buffer.Width, buffer.Height));
+        var small = ImageAdjustment.ResizeArea(buffer,
+            Math.Max(1, (int)(buffer.Width * shrink)), Math.Max(1, (int)(buffer.Height * shrink)));
         var wb = new WriteableBitmap(small.Width, small.Height, 96, 96, PixelFormats.Bgra32, null);
         wb.WritePixels(new Int32Rect(0, 0, small.Width, small.Height), small.Pixels, small.Stride, 0);
         wb.Freeze();
@@ -114,9 +174,15 @@ public partial class ControlPanelWindow
 
             _suppressEventsDepth++;
             SyncShapeDecalColorUI(decal.ShapeColor.R, decal.ShapeColor.G, decal.ShapeColor.B);
+            var spec = DecalShapes.Spec(decal.Shape);
+            ShapeDecalAmountLabel.Text = spec.AmountLabel;
+            ShapeDecalStrokeSlider.Minimum = spec.AmountMin;
+            ShapeDecalStrokeSlider.Maximum = spec.AmountMax;
             ShapeDecalStrokeSlider.Value = decal.ShapeStrokePercent;
             _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
             ShapeDecalColorSwatch.Background = new SolidColorBrush(decal.ShapeColor);
+            UpdateDecalTextPanel(decal, spec);
+            UpdateDecalPairRows(decal, spec);
             // 位置確定前に色/太さを触れるよう、パネルを表示したら見える位置まで
             // スクロールする(カード列のロックは解除済み。RefreshSliderLockState)。
             Dispatcher.BeginInvoke(new Action(() => ShapeDecalPanel.BringIntoView()),
@@ -126,6 +192,7 @@ public partial class ControlPanelWindow
         {
             ShapeDecalPanel.Visibility = Visibility.Collapsed;
             ShapeDecalColorPopup.IsOpen = false;
+            DecalFontPopup.IsOpen = false;
         }
     }
 
@@ -157,6 +224,7 @@ public partial class ControlPanelWindow
     private void ShapeDecalColorWheel_MouseDown(object sender, MouseButtonEventArgs e)
     {
         _isDraggingShapeDecalColorWheel = true;
+        _isCompositeDragging = true; // ドラッグ中は出力解像度での焼き直しを省く
         _undo.BeginChange(); // 色相環ドラッグ1回=1 Undo ステップ
         ShapeDecalColorWheel.CaptureMouse();
         UpdateShapeDecalColorFromWheel(e.GetPosition(ShapeDecalColorWheel));
@@ -173,6 +241,8 @@ public partial class ControlPanelWindow
         if (!_isDraggingShapeDecalColorWheel) return;
         _isDraggingShapeDecalColorWheel = false;
         ShapeDecalColorWheel.ReleaseMouseCapture();
+        _isCompositeDragging = false;
+        ScheduleCompositeRender();
         _undo.CommitChange();
     }
 

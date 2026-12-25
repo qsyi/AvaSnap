@@ -24,7 +24,8 @@ public sealed record DecalEntrySnapshot(
     System.Windows.Media.Imaging.BitmapSource? Thumbnail,
     double X, double Y, double Width, double Height, double Rotation,
     bool IsFrame, byte ColorR, byte ColorG, byte ColorB, double StrokePercent,
-    double Opacity);
+    double Opacity,
+    string? SourcePath = null, DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null);
 
 // ---- デカール: ステッカー的な追加画像 + 写真の縁取り用の枠線。位置/サイズ/回転は
 //      アバター配置モードと同じ移動+リサイズハンドル+回転ギズモ。レイヤー順は
@@ -47,11 +48,18 @@ public partial class ControlPanelWindow
         public double Opacity = 1.0; // 0..1、このデカール個別の不透明度
         public string? SourcePath; // 画像デカールの元ファイル(プロジェクト保存用)。枠線は null
 
-        // ---- 枠線デカール専用。IsFrame == false = 従来どおりの画像デカール(以降の
+        // ---- 図形デカール(枠線/シール/紙など)専用。IsFrame == false = 従来どおりの画像デカール(以降の
         //      分岐はすべて「IsFrame でなければ画像として扱う」で画像経路は不変)。 ----
         public bool IsFrame;
+        public DecalShape Shape; // IsFrame のときだけ意味を持つ
+        public DecalText? Text; // セリフ系の図形だけが持つ
+        public DecalFade? Fade; // 網点だけが持つ
+        /// <summary>キャンバスの外へ出さない図形(写真の縁取り)か。</summary>
+        public bool StaysInCanvas => IsFrame && DecalShapes.Spec(Shape).StaysInCanvas;
+        /// <summary>辺ハンドルで縦横を別々に伸ばせる図形か。</summary>
+        public bool StretchEdges => IsFrame && DecalShapes.Spec(Shape).StretchEdges;
         public System.Windows.Media.Color ShapeColor = System.Windows.Media.Colors.White;
-        public double ShapeStrokePercent = 3; // 枠線の短辺に対する線幅%
+        public double ShapeStrokePercent = 3; // 線の太さなど、種類ごとのつまみの値(DecalShapeSpec.Amount)
 
         // 枠線を「合成の出力解像度」で焼いたキャッシュ(BlendDecalOnto の最近傍拡大に
         // よる細い枠のボケ対策)。出力寸法 or 色/太さが変わればミスして焼き直す。
@@ -60,6 +68,8 @@ public partial class ControlPanelWindow
         public int FrameRenderCacheW, FrameRenderCacheH;
         public System.Windows.Media.Color FrameRenderCacheColor;
         public double FrameRenderCacheStroke;
+        public DecalText? FrameRenderCacheText;
+        public DecalFade? FrameRenderCacheFade;
     }
 
     // null = 削除不可の「アバター」マーカー。これより前(手前=右に置く前)の
@@ -131,6 +141,7 @@ public partial class ControlPanelWindow
 
     private void EnterDecalPlacementMode(DecalLayer decal, bool editingExisting = false)
     {
+        EndDecalTextEdit(); // 別のデカールへ移る前に、入力中の文字を1 Undo ステップとして確定
         if (_isCropModeActive) CropModeToggle.IsChecked = false;
         if (_isAvatarPlacementModeActive) AvatarPlacementModeToggle.IsChecked = false;
         _placingDecal = decal;
@@ -146,6 +157,7 @@ public partial class ControlPanelWindow
 
     private void ExitDecalPlacementMode()
     {
+        EndDecalTextEdit();
         _isDecalPlacementModeActive = false;
         _placingDecal = null;
         _editingExistingDecal = false;
@@ -217,7 +229,7 @@ public partial class ControlPanelWindow
                 isShape ? null : l.Thumbnail,
                 l.X, l.Y, l.Width, l.Height, l.Rotation,
                 l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent,
-                l.Opacity);
+                l.Opacity, l.SourcePath, l.Shape, l.Text, l.Fade);
         }).ToArray());
 
     /// <summary>スナップショット1エントリから DecalLayer を再構築する。枠線は
@@ -229,8 +241,8 @@ public partial class ControlPanelWindow
         BitmapSource thumb;
         if (e.IsFrame)
         {
-            var (rw, rh) = ShapeRasterizer.RasterSizeFor(e.Width, e.Height);
-            pixels = ShapeRasterizer.RasterizeFrame(rw, rh, color, e.StrokePercent);
+            var (rw, rh) = ShapeRasterizer.RasterSizeFor(e.Width, e.Height, e.Shape);
+            pixels = ShapeRasterizer.Rasterize(e.Shape, rw, rh, color, e.StrokePercent, e.Text, e.Fade);
             thumb = MakeShapeThumbnail(pixels);
         }
         else
@@ -245,6 +257,10 @@ public partial class ControlPanelWindow
             X = e.X, Y = e.Y, Width = e.Width, Height = e.Height, Rotation = e.Rotation,
             Opacity = e.Opacity,
             IsFrame = e.IsFrame,
+            Shape = e.Shape,
+            Text = e.Text,
+            Fade = e.Fade,
+            SourcePath = e.SourcePath, // 落とすと次の自動保存でデカールがプロジェクトから消える
             ShapeColor = color,
             ShapeStrokePercent = e.StrokePercent,
         };
@@ -525,8 +541,8 @@ public partial class ControlPanelWindow
         PlaceAvatarHandle(DecalHandleBL, -half, height - half);
         PlaceAvatarHandle(DecalHandleBR, width - half, height - half);
 
-        // 辺ハンドルは枠線デカールのみ(角=アス比固定 / 辺=その軸だけ変更)。
-        bool showEdges = decal.IsFrame;
+        // 辺ハンドルは縦横を別々に伸ばしてよい図形のみ(角=アス比固定 / 辺=その軸だけ変更)。
+        bool showEdges = decal.StretchEdges;
         var edgeVis = showEdges ? Visibility.Visible : Visibility.Collapsed;
         DecalHandleT.Visibility = DecalHandleB.Visibility = DecalHandleL.Visibility = DecalHandleR.Visibility = edgeVis;
         if (showEdges)
@@ -555,6 +571,7 @@ public partial class ControlPanelWindow
     private bool _isDraggingDecalHandle;
     private DecalHandleKind _decalDragHandle;
     private Point _decalHandleDragStartMouse;
+    private double _decalHandleStartAmount;
     private double _decalHandleStartX, _decalHandleStartY, _decalHandleStartWidth, _decalHandleStartHeight;
 
     private void DecalHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -568,6 +585,7 @@ public partial class ControlPanelWindow
         _decalHandleStartY = decal.Y;
         _decalHandleStartWidth = decal.Width;
         _decalHandleStartHeight = decal.Height;
+        _decalHandleStartAmount = decal.ShapeStrokePercent;
         _isCompositeDragging = true; // ドラッグ中は縮小解像度で合成(大きい四角の重さ対策)
         _undo.BeginChange(); // リサイズ1ジェスチャ=1 Undo ステップ
         element.CaptureMouse();
@@ -602,9 +620,12 @@ public partial class ControlPanelWindow
         double cy0 = _decalHandleStartY + _decalHandleStartHeight / 2;
         double hw0 = _decalHandleStartWidth / 2, hh0 = _decalHandleStartHeight / 2;
 
-        // ---- 枠線デカール: 中心(cx0, cy0)固定で拡縮 ----
+        // ---- 図形デカール: 中心(cx0, cy0)固定で拡縮 ----
         if (decal.IsFrame)
         {
+            // 縁取り以外はキャンバスより大きくしてよい。
+            double limit = decal.StaysInCanvas ? 1 : 3;
+            double limitW = crop.Width * limit, limitH = crop.Height * limit;
             // マウス移動量をデカールのローカル軸へ射影(その軸方向の移動量)。
             double dLocalX = screenDx * uxx + screenDy * uxy;
             double dLocalY = screenDx * uyx + screenDy * uyy;
@@ -616,13 +637,13 @@ public partial class ControlPanelWindow
             {
                 double sx = kind == DecalHandleKind.Left ? -1.0 : 1.0;
                 double halfW = Math.Abs(sx * hw0 + dLocalX); // 中心 → 掴んだ辺
-                newW = Math.Clamp(2 * halfW, 12, crop.Width);
+                newW = Math.Clamp(2 * halfW, 12, limitW);
             }
             else if (isEdge) // 上/下
             {
                 double sy = kind == DecalHandleKind.Top ? -1.0 : 1.0;
                 double halfH = Math.Abs(sy * hh0 + dLocalY);
-                newH = Math.Clamp(2 * halfH, 12, crop.Height);
+                newH = Math.Clamp(2 * halfH, 12, limitH);
             }
             else // 角: 開始アス比を保ったまま拡縮
             {
@@ -635,7 +656,7 @@ public partial class ControlPanelWindow
                 double proj = (localX * (sx * hw0) + localY * (sy * hh0)) / halfDiag0;
                 double ratio = proj / halfDiag0;
                 double minRatio = Math.Max(12.0 / _decalHandleStartWidth, 12.0 / _decalHandleStartHeight);
-                double maxRatio = Math.Min(crop.Width / _decalHandleStartWidth, crop.Height / _decalHandleStartHeight);
+                double maxRatio = Math.Min(limitW / _decalHandleStartWidth, limitH / _decalHandleStartHeight);
                 if (maxRatio < minRatio) return;
                 ratio = Math.Clamp(ratio, minRatio, maxRatio);
                 newW = _decalHandleStartWidth * ratio;
@@ -644,6 +665,7 @@ public partial class ControlPanelWindow
 
             // 中心は開始時の中心のまま(キャンバス外に出る場合だけ ApplyDecalRect が寄せる)。
             ApplyDecalRect(decal, cx0, cy0, newW, newH, crop);
+            if (isEdge && decal.Text is not null) RefitTextAfterStretch(decal);
             UpdateDecalHandles();
             ScheduleCompositeRender();
             return;
@@ -687,6 +709,12 @@ public partial class ControlPanelWindow
         double maxY = crop.Top + Math.Max(0, crop.Height - height);
         decal.Width = width;
         decal.Height = height;
+        if (!decal.StaysInCanvas)
+        {
+            decal.X = centerX - width / 2;
+            decal.Y = centerY - height / 2;
+            return;
+        }
         decal.X = Math.Clamp(centerX - width / 2, crop.Left, maxX);
         decal.Y = Math.Clamp(centerY - height / 2, crop.Top, maxY);
     }
@@ -700,7 +728,11 @@ public partial class ControlPanelWindow
         // 図形はドラッグ中は引き伸ばしただけなので、確定した新サイズで焼き直す
         // (RerasterizeShapeDecal 内で本解像度の再合成もかかる)。画像デカールは
         // ここで本解像度に戻すため明示的に再合成。
-        if (_placingDecal is { IsFrame: true } shape) RerasterizeShapeDecal(shape);
+        if (_placingDecal is { IsFrame: true } shape)
+        {
+            RerasterizeShapeDecal(shape);
+            UpdateShapeDecalPanel(); // 横に伸ばすと文字の大きさ(%)が変わる
+        }
         else ScheduleCompositeRender();
         _undo.CommitChange(); // 焼き直し後の状態でコミット(新しい Pixels 参照を含める)
     }
@@ -781,9 +813,8 @@ public partial class ControlPanelWindow
         var current = e.GetPosition(PreviewBorder);
         double nx = _decalBodyDragStartX + (current.X - _decalBodyDragStartMouse.X) / scale;
         double ny = _decalBodyDragStartY + (current.Y - _decalBodyDragStartMouse.Y) / scale;
-        // 枠線デカールはキャンバス外へ出さない。画像デカールは従来どおり端を
-        // はみ出させて配置できる。
-        if (decal.IsFrame)
+        // 縁取りはキャンバス外へ出さない。それ以外は端をはみ出させて配置できる。
+        if (decal.StaysInCanvas)
         {
             double maxX = crop.Left + Math.Max(0, crop.Width - decal.Width);
             double maxY = crop.Top + Math.Max(0, crop.Height - decal.Height);
@@ -815,7 +846,7 @@ public partial class ControlPanelWindow
         if (_photoPixelBuffer is not { } photo) return;
         var crop = GetDisplayedCropRect(photo.Width, photo.Height);
         double nx = decal.X + dx, ny = decal.Y + dy;
-        if (decal.IsFrame)
+        if (decal.StaysInCanvas)
         {
             nx = Math.Clamp(nx, crop.Left, crop.Left + Math.Max(0, crop.Width - decal.Width));
             ny = Math.Clamp(ny, crop.Top, crop.Top + Math.Max(0, crop.Height - decal.Height));
@@ -867,7 +898,7 @@ public partial class ControlPanelWindow
     }
 
     /// <summary>枠線デカールは(ドラッグ中でなければ)合成の出力解像度で焼いた
-    /// バッファを使い、BlendDecalOnto の最近傍拡大でボケないようにする。画像
+    /// バッファを使い、BlendDecalOnto の拡大でボケないようにする。画像
     /// デカールとドラッグ中はそのまま Pixels。UI スレッドから呼ぶこと。</summary>
     private static DecalRenderEntry ToRenderEntry(DecalLayer l, double scale, bool dragging)
     {
@@ -887,15 +918,18 @@ public partial class ControlPanelWindow
         outH = Math.Clamp(outH, 2, 4096);
         if (d.FrameRenderCache is { } cache
             && d.FrameRenderCacheW == outW && d.FrameRenderCacheH == outH
-            && d.FrameRenderCacheColor == d.ShapeColor && d.FrameRenderCacheStroke == d.ShapeStrokePercent)
+            && d.FrameRenderCacheColor == d.ShapeColor && d.FrameRenderCacheStroke == d.ShapeStrokePercent
+            && d.FrameRenderCacheText == d.Text && d.FrameRenderCacheFade == d.Fade)
             return cache;
 
-        var baked = ShapeRasterizer.RasterizeFrame(outW, outH, d.ShapeColor, d.ShapeStrokePercent);
+        var baked = ShapeRasterizer.Rasterize(d.Shape, outW, outH, d.ShapeColor, d.ShapeStrokePercent, d.Text, d.Fade);
         d.FrameRenderCache = baked;
         d.FrameRenderCacheW = outW;
         d.FrameRenderCacheH = outH;
         d.FrameRenderCacheColor = d.ShapeColor;
         d.FrameRenderCacheStroke = d.ShapeStrokePercent;
+        d.FrameRenderCacheText = d.Text;
+        d.FrameRenderCacheFade = d.Fade;
         return baked;
     }
 
@@ -940,19 +974,39 @@ public partial class ControlPanelWindow
         return result;
     }
 
-    /// <summary>最近傍サンプリングでdecal.Pixelsを(x,y,width,height)(destと
-    /// 同じスケールの座標系、回転はdecal.Rotation度・中心基準)へ普通の
-    /// アルファ合成(over)で描き込む。破棄前提の一時バッファに書くだけなので
-    /// 専用のアンチエイリアス/バイリニアは見送り -- デカールは静止画像
-    /// なので、動く実写系のエフェクトほど補間品質がシビアにならない。
+    /// <summary>デカール画像の縮小版(1/2, 1/4, …)。縮小して貼るとき、近い大きさのものから
+    /// 拾えば細部がちらつかない。元バッファが生きている間だけ保持する。</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], List<ImageAdjustment.PixelBuffer>> _decalMips = new();
+
+    private static ImageAdjustment.PixelBuffer DecalMip(ImageAdjustment.PixelBuffer source, double shrink)
+    {
+        int level = (int)Math.Round(Math.Log2(Math.Max(1, shrink)));
+        if (level <= 0) return source;
+        var mips = _decalMips.GetValue(source.Pixels, _ => new List<ImageAdjustment.PixelBuffer>());
+        lock (mips)
+        {
+            while (mips.Count < level)
+            {
+                var from = mips.Count == 0 ? source : mips[^1];
+                if (from.Width <= 1 && from.Height <= 1) break;
+                mips.Add(ImageAdjustment.ResizeArea(from, Math.Max(1, from.Width / 2), Math.Max(1, from.Height / 2)));
+            }
+            return mips.Count == 0 ? source : mips[Math.Min(level, mips.Count) - 1];
+        }
+    }
+
+    /// <summary>decal.Pixelsを(x,y,width,height)(destと同じスケールの座標系、回転は
+    /// decal.Rotation度・中心基準)へ普通のアルファ合成(over)で描き込む。縮小は
+    /// 縮小版から、拡大/回転は双線形で拾い、外周は1画素ぶんなめらかにする。
     /// 各destピクセルを中心基準で逆回転してデカール自身のローカル(未回転)
     /// 矩形に写像するアプローチ -- AvatarHandle_MouseMove/DecalHandle_MouseMove
     /// のドラッグ量の逆回転と同じ考え方をピクセル単位でやっている。</summary>
     private static void BlendDecalOnto(ImageAdjustment.PixelBuffer dest, DecalRenderEntry decal, double x, double y, double width, double height)
     {
         if (decal.Opacity <= 0) return;
+        if (width <= 0 || height <= 0) return;
         double opacity = Math.Clamp(decal.Opacity, 0, 1);
-        var src = decal.Pixels;
+        var src = DecalMip(decal.Pixels, Math.Sqrt(decal.Pixels.Width / width * (decal.Pixels.Height / height)));
         double centerX = x + width / 2;
         double centerY = y + height / 2;
         double halfW = width / 2, halfH = height / 2;
@@ -964,38 +1018,50 @@ public partial class ControlPanelWindow
         double boundHalfW = Math.Abs(halfW * cos) + Math.Abs(halfH * sin);
         double boundHalfH = Math.Abs(halfW * sin) + Math.Abs(halfH * cos);
 
-        int xStart = Math.Max(0, (int)Math.Floor(centerX - boundHalfW));
-        int yStart = Math.Max(0, (int)Math.Floor(centerY - boundHalfH));
-        int xEnd = Math.Min(dest.Width, (int)Math.Ceiling(centerX + boundHalfW));
-        int yEnd = Math.Min(dest.Height, (int)Math.Ceiling(centerY + boundHalfH));
-        if (xEnd <= xStart || yEnd <= yStart || halfW <= 0 || halfH <= 0) return;
+        int xStart = Math.Max(0, (int)Math.Floor(centerX - boundHalfW - 1));
+        int yStart = Math.Max(0, (int)Math.Floor(centerY - boundHalfH - 1));
+        int xEnd = Math.Min(dest.Width, (int)Math.Ceiling(centerX + boundHalfW + 1));
+        int yEnd = Math.Min(dest.Height, (int)Math.Ceiling(centerY + boundHalfH + 1));
+        if (xEnd <= xStart || yEnd <= yStart) return;
 
-        for (int dy = yStart; dy < yEnd; dy++)
+        byte[] sp = src.Pixels, dp = dest.Pixels;
+        double toSrcX = src.Width / width, toSrcY = src.Height / height;
+        System.Threading.Tasks.Parallel.For(yStart, yEnd, dy =>
         {
             double relY = dy + 0.5 - centerY;
-            int destRow = dy * dest.Stride;
-            for (int dx = xStart; dx < xEnd; dx++)
+            int dst = dy * dest.Stride + xStart * 4;
+            for (int dx = xStart; dx < xEnd; dx++, dst += 4)
             {
                 double relX = dx + 0.5 - centerX;
                 // 逆回転(スクリーン空間 → デカールのローカル空間)。
                 double localX = relX * cos + relY * sin;
                 double localY = -relX * sin + relY * cos;
-                if (localX < -halfW || localX >= halfW || localY < -halfH || localY >= halfH) continue;
+                // 外周にかかる画素は、かかっている割合だけ乗せる。
+                double cover = Math.Clamp(halfW - Math.Abs(localX) + 0.5, 0, 1) * Math.Clamp(halfH - Math.Abs(localY) + 0.5, 0, 1);
+                if (cover <= 0) continue;
 
-                int srcX = Math.Clamp((int)((localX + halfW) / width * src.Width), 0, src.Width - 1);
-                int srcY = Math.Clamp((int)((localY + halfH) / height * src.Height), 0, src.Height - 1);
-                int srcIdx = srcY * src.Stride + srcX * 4;
-                byte sa = src.Pixels[srcIdx + 3];
-                if (sa == 0) continue;
-                int dstIdx = destRow + dx * 4;
-                double effSa = sa * opacity; // デカール個別の不透明度を実効アルファに乗せる
-                double a = effSa / 255.0;
-                double inv = 1 - a;
-                dest.Pixels[dstIdx] = (byte)(src.Pixels[srcIdx] * a + dest.Pixels[dstIdx] * inv);
-                dest.Pixels[dstIdx + 1] = (byte)(src.Pixels[srcIdx + 1] * a + dest.Pixels[dstIdx + 1] * inv);
-                dest.Pixels[dstIdx + 2] = (byte)(src.Pixels[srcIdx + 2] * a + dest.Pixels[dstIdx + 2] * inv);
-                dest.Pixels[dstIdx + 3] = (byte)(effSa + dest.Pixels[dstIdx + 3] * inv);
+                double fx = Math.Clamp((localX + halfW) * toSrcX - 0.5, 0, src.Width - 1);
+                double fy = Math.Clamp((localY + halfH) * toSrcY - 0.5, 0, src.Height - 1);
+                int x0 = (int)fx, y0 = (int)fy;
+                double tx = fx - x0, ty = fy - y0;
+                int i00 = y0 * src.Stride + x0 * 4;
+                int right = x0 + 1 < src.Width ? 4 : 0, down = y0 + 1 < src.Height ? src.Stride : 0;
+
+                // 透明画素の色が混ざらないよう、アルファを掛けた重みで平均する。
+                double w00 = (1 - tx) * (1 - ty) * sp[i00 + 3], w10 = tx * (1 - ty) * sp[i00 + right + 3];
+                double w01 = (1 - tx) * ty * sp[i00 + down + 3], w11 = tx * ty * sp[i00 + down + right + 3];
+                double alpha = w00 + w10 + w01 + w11; // 0..255
+                if (alpha <= 0) continue;
+                double effSa = alpha * opacity * cover; // デカール個別の不透明度を実効アルファに乗せる
+                double a = effSa / 255.0, inv = 1 - a;
+                for (int c = 0; c < 3; c++)
+                {
+                    double color = (sp[i00 + c] * w00 + sp[i00 + right + c] * w10
+                        + sp[i00 + down + c] * w01 + sp[i00 + down + right + c] * w11) / alpha;
+                    dp[dst + c] = (byte)(color * a + dp[dst + c] * inv + 0.5);
+                }
+                dp[dst + 3] = (byte)Math.Min(255, effSa + dp[dst + 3] * inv + 0.5);
             }
-        }
+        });
     }
 }

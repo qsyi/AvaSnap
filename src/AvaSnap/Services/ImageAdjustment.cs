@@ -134,6 +134,77 @@ public static class ImageAdjustment
         return new PixelBuffer(newPixels, newWidth, newHeight, newStride);
     }
 
+    /// <summary>面積平均で縮小したコピー(保存サイズの変更、デカールの縮小用)。透明部分の
+    /// 色が縁へ滲まないよう前乗算で平均する。拡大には使わない。</summary>
+    public static PixelBuffer ResizeArea(PixelBuffer source, int width, int height)
+    {
+        if (width == source.Width && height == source.Height) return source;
+        var (xStart, xWeights) = AreaWeights(source.Width, width);
+        var (yStart, yWeights) = AreaWeights(source.Height, height);
+
+        var rows = new float[(long)width * source.Height * 4];
+        Parallel.For(0, source.Height, y =>
+        {
+            int src = y * source.Stride, dst = y * width * 4;
+            for (int x = 0; x < width; x++, dst += 4)
+            {
+                float b = 0, g = 0, r = 0, a = 0;
+                var weights = xWeights[x];
+                for (int k = 0; k < weights.Length; k++)
+                {
+                    int i = src + (xStart[x] + k) * 4;
+                    float wa = weights[k] * source.Pixels[i + 3];
+                    b += source.Pixels[i] * wa; g += source.Pixels[i + 1] * wa; r += source.Pixels[i + 2] * wa;
+                    a += wa;
+                }
+                rows[dst] = b; rows[dst + 1] = g; rows[dst + 2] = r; rows[dst + 3] = a;
+            }
+        });
+
+        int stride = width * 4;
+        var pixels = new byte[stride * height];
+        Parallel.For(0, height, y =>
+        {
+            var weights = yWeights[y];
+            for (int x = 0; x < width; x++)
+            {
+                float b = 0, g = 0, r = 0, a = 0;
+                for (int k = 0; k < weights.Length; k++)
+                {
+                    int i = ((yStart[y] + k) * width + x) * 4;
+                    b += rows[i] * weights[k]; g += rows[i + 1] * weights[k]; r += rows[i + 2] * weights[k];
+                    a += rows[i + 3] * weights[k];
+                }
+                if (a <= 0) continue;
+                int d = y * stride + x * 4;
+                pixels[d] = (byte)Math.Clamp(b / a + 0.5f, 0, 255);
+                pixels[d + 1] = (byte)Math.Clamp(g / a + 0.5f, 0, 255);
+                pixels[d + 2] = (byte)Math.Clamp(r / a + 0.5f, 0, 255);
+                pixels[d + 3] = (byte)Math.Clamp(a + 0.5f, 0, 255);
+            }
+        });
+        return new PixelBuffer(pixels, width, height, stride);
+    }
+
+    /// <summary>縮小後の各画素が元画像のどの範囲をどんな重みで平均するか(1軸ぶん)。</summary>
+    private static (int[] Start, float[][] Weights) AreaWeights(int source, int target)
+    {
+        var start = new int[target];
+        var weights = new float[target][];
+        double ratio = source / (double)target;
+        for (int i = 0; i < target; i++)
+        {
+            double from = i * ratio, to = Math.Min(source, (i + 1) * ratio);
+            int first = Math.Min((int)from, source - 1);
+            int last = Math.Clamp((int)Math.Ceiling(to) - 1, first, source - 1);
+            start[i] = first;
+            weights[i] = new float[last - first + 1];
+            for (int k = first; k <= last; k++)
+                weights[i][k - first] = (float)((Math.Min(to, k + 1) - Math.Max(from, k)) / (to - from));
+        }
+        return (start, weights);
+    }
+
     /// <summary>写真全体を時計回りに 90° 回転(幅高さ入れ替え)。配置カードの回転
     /// ボタン用。ソース (x, y) は回転後 (H×W) バッファの (H-1-y, x) へ。</summary>
     public static PixelBuffer RotateClockwise90(PixelBuffer source)
