@@ -59,7 +59,7 @@ public static class DecalShapes
         Solid(DecalShape.Circle, "丸", Colors.White) with { StretchEdges = true },
         Solid(DecalShape.Box, "四角", Colors.White) with { StretchEdges = true },
         Solid(DecalShape.Triangle, "三角", Color.FromRgb(0x8F, 0xD3, 0xFF)),
-        new(DecalShape.Frame, "枠線", "線の太さ", 0.5, 20, 1.5, Colors.White, 0.9, 0.9, StretchEdges: true, StaysInCanvas: true),
+        new(DecalShape.Frame, "枠線", "線の太さ", 0.5, 20, 1.5, Colors.White, 0.9, 0.9, BehindAvatar: true, StretchEdges: true, StaysInCanvas: true),
         new(DecalShape.Tape, "マスキングテープ", "柄の太さ", 10, 100, 40, Color.FromRgb(0xF6, 0x9F, 0xC0), 0.3, 0.075, StretchEdges: true, Rotation: -6),
         new(DecalShape.HoloHeart, "ホロのハート", "虹の細かさ", 5, 100, 35, Colors.White, 0.26, 0.26, Square: true, Rotation: -10),
         new(DecalShape.HoloStar, "ホロの星", "虹の細かさ", 5, 100, 35, Colors.White, 0.26, 0.26, Square: true, Rotation: 8),

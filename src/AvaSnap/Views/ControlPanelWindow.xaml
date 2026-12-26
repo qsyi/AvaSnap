@@ -4424,6 +4424,14 @@
                                 <TextBlock Grid.Column="2" Text="%" Style="{StaticResource SliderRowLabel}" Width="Auto"
                                            VerticalAlignment="Center" Margin="6,0,0,0" />
                             </Grid>
+                            <!-- 被写界深度がオンのときだけ、デカールごとに選ばせる(UpdateDecalDepthRow)。 -->
+                            <StackPanel x:Name="DecalDepthRow" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,0,8"
+                                        ToolTip="このデカールも、背景と同じように被写界深度でぼかします">
+                                <TextBlock x:Name="DecalDepthLabel" Text="被写界深度" Style="{StaticResource SliderRowLabel}" Width="Auto" VerticalAlignment="Center" />
+                                <ToggleButton x:Name="DecalDepthToggle" Style="{StaticResource SwitchToggleButton}" Margin="8,0,0,0"
+                                              AutomationProperties.LabeledBy="{Binding ElementName=DecalDepthLabel}"
+                                              Checked="DecalDepthToggle_Changed" Unchecked="DecalDepthToggle_Changed" />
+                            </StackPanel>
                             <!-- 図形デカール配置中のみ表示(UpdateShapeDecalPanel)。
                                  色UIはアプリ内の他ピッカーと同じ色相環+明度+hex+
                                  スポイト+プリセット。 -->
@@ -4527,11 +4535,11 @@
                                     <TextBox Grid.Column="3" x:Name="ShapeDecalColorHexBox" Style="{StaticResource SliderRowBox}" Width="100"
                                              Margin="6,0,0,0" ToolTip="カラーコード(#RRGGBB)"
                                              TextChanged="ShapeDecalColorHexBox_TextChanged" GotFocus="Field_GotFocus" LostFocus="Field_LostFocus" />
-                                    <Popup x:Name="ShapeDecalColorPopup" PlacementTarget="{Binding ElementName=ShapeDecalColorButton}"
+                                    <Popup x:Name="ShapeDecalColorPopup"
                                            Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
                                         <Border Style="{StaticResource Card}" Padding="12" Width="220">
                                             <StackPanel>
-                                                <TextBlock Text="色" Style="{StaticResource SectionHeader}" />
+                                                <TextBlock x:Name="ShapeDecalColorPopupTitle" Text="色" Style="{StaticResource SectionHeader}" />
                                                 <UniformGrid Columns="4" Margin="0,0,0,10">
                                                     <Button Style="{StaticResource ColorPresetButton}" Background="#FFFFFF" Tag="#FFFFFF" Click="ShapeDecalColorPreset_Click" ToolTip="白" />
                                                     <Button Style="{StaticResource ColorPresetButton}" Background="#000000" Tag="#000000" Click="ShapeDecalColorPreset_Click" ToolTip="黒" />
@@ -4576,6 +4584,29 @@
                                             ValueChanged="ShapeDecalStrokeSlider_ValueChanged" />
                                     <TextBlock Grid.Column="2" Text="%" Style="{StaticResource SliderRowLabel}" Width="Auto"
                                                VerticalAlignment="Center" Margin="6,0,0,0" />
+                                </Grid>
+                                <!-- 「文字だけ」のフチの色。色選びは上の ShapeDecalColorPopup を共用する。 -->
+                                <Grid x:Name="DecalOutlineColorRow" Margin="0,2,0,4" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="60" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="フチの色" Style="{StaticResource SliderRowLabel}" Width="60"
+                                               VerticalAlignment="Center" ToolTip="フチの色を選択" />
+                                    <Button Grid.Column="1" x:Name="DecalOutlineColorButton" Style="{StaticResource ColorSwatchBarButton}"
+                                            Click="DecalOutlineColorButton_Click" ToolTip="フチの色を選択">
+                                        <Border x:Name="DecalOutlineColorSwatch" CornerRadius="5"
+                                                Background="White" BorderBrush="{DynamicResource HairlineBrush}" BorderThickness="1" />
+                                    </Button>
+                                    <Button Grid.Column="2" x:Name="DecalOutlineColorEyedropperButton" Style="{StaticResource RotateIconButton}"
+                                            Margin="6,0,0,0" Click="DecalOutlineColorEyedropperButton_Click" ToolTip="プレビューから色を拾う">
+                                        <ContentPresenter Content="{StaticResource EyedropperIcon}" />
+                                    </Button>
+                                    <TextBox Grid.Column="3" x:Name="DecalOutlineColorHexBox" Style="{StaticResource SliderRowBox}" Width="100"
+                                             Margin="6,0,0,0" ToolTip="カラーコード(#RRGGBB)"
+                                             TextChanged="DecalOutlineColorHexBox_TextChanged" GotFocus="Field_GotFocus" LostFocus="Field_LostFocus" />
                                 </Grid>
                                 <!-- 種類ごとのつまみ。中身は UpdateDecalKnobRows が組む。 -->
                                 <StackPanel x:Name="DecalKnobRows" Margin="0,6,0,0" />

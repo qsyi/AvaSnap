@@ -154,11 +154,33 @@ public partial class ControlPanelWindow
 
     private void UpdateDecalEffectRows()
     {
+        UpdateDecalDepthRow();
         bool placing = _isDecalPlacementModeActive && _placingDecal is not null;
         DecalEffectsPanel.Visibility = placing ? Visibility.Visible : Visibility.Collapsed;
         if (!placing) return;
         BuildDecalEffectRows();
         foreach (var row in _decalEffectRows) SyncDecalRow(row, _placingDecal!);
+    }
+
+    // ---- 被写界深度をかけるか(デカールごと)。被写界深度がオンのときだけ出す ----
+
+    private void UpdateDecalDepthRow()
+    {
+        var decal = _isDecalPlacementModeActive && _depthBlurEnabled ? _placingDecal : null;
+        DecalDepthRow.Visibility = decal is null ? Visibility.Collapsed : Visibility.Visible;
+        if (decal is null) return;
+        _suppressEventsDepth++;
+        DecalDepthToggle.IsChecked = decal.DepthBlur;
+        _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
+    }
+
+    private void DecalDepthToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || _placingDecal is not { } decal) return;
+        _undo.BeginChange();
+        decal.DepthBlur = DecalDepthToggle.IsChecked == true;
+        _undo.CommitChange();
+        ScheduleCompositeRender();
     }
 
     private void DecalEffectsToggle_Changed(object sender, RoutedEventArgs e)

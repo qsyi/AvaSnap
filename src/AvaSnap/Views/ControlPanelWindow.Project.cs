@@ -446,7 +446,7 @@ public partial class ControlPanelWindow
                 : new DecalDto(false, l.IsFrame ? null : l.SourcePath,
                     l.X, l.Y, l.Width, l.Height, l.Rotation,
                     l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent, l.Opacity, l.Shape, l.Text, l.Fade,
-                    l.IsFrame ? l.Style : null, l.Effects));
+                    l.IsFrame ? l.Style : null, l.Effects, l.DepthBlur));
         }
         foreach (var (index, decal) in _missingDecals)
             dto.Decals.Insert(Math.Min(index, dto.Decals.Count), decal);
@@ -574,6 +574,7 @@ public partial class ControlPanelWindow
     {
         var list = new List<DecalEntrySnapshot>();
         _missingDecals.Clear();
+        int avatarAt = decals.FindIndex(d => d.IsAvatarMarker);
         for (int i = 0; i < decals.Count; i++)
         {
             var d = decals[i];
@@ -617,7 +618,8 @@ public partial class ControlPanelWindow
                 d.IsFrame, d.ColorR, d.ColorG, d.ColorB, d.StrokePercent, d.Opacity,
                 d.SourcePath, d.Shape, DecalShapes.Spec(d.Shape).HasText ? d.Text ?? DecalShapes.Spec(d.Shape).Sample : null,
                 d.Fade ?? DecalShapes.Spec(d.Shape).Fade,
-                d.Style ?? DecalShapes.Spec(d.Shape).Style, d.Effects ?? DecalEffects.None));
+                d.Style ?? DecalShapes.Spec(d.Shape).Style, d.Effects ?? DecalEffects.None,
+                d.DepthBlur ?? i < avatarAt)); // v1.0.6 以前はアバターの後ろのデカールだけがぼけた
         }
         return new EquatableArray<DecalEntrySnapshot>(list.ToArray());
     }

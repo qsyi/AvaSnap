@@ -4123,8 +4123,6 @@ public partial class ControlPanelWindow : Window
             var snap = CaptureCompositeSnapshot();
             var behindDecalsNoAvatar = CaptureBehindAvatarDecals(photoOnlyScale, dragging);
             var frontDecalsNoAvatar = CaptureInFrontOfAvatarDecals(photoOnlyScale, dragging);
-            renderPhotoBuffer = ApplyBehindAvatarDecals(renderPhotoBuffer, behindDecalsNoAvatar, photoOnlyScale, snap.PhotoLook.PhotoBlurAmount, photoOnlyScale);
-            double effectivePhotoBlurAmountNoAvatar = EffectivePhotoBlurAmount(snap.PhotoLook.PhotoBlurAmount, behindDecalsNoAvatar);
             var maskPlanNoAvatar = BuildMaskPlan();
             var maskCropNoAvatar = GetCanvasCropRect(photoBuffer.Width, photoBuffer.Height);
 
@@ -4135,32 +4133,35 @@ public partial class ControlPanelWindow : Window
                 if (token != _compositeRenderToken) return; // ゲート待ちの間に新しいレンダーに置き換わった
                 after = await Task.Run(() =>
                 {
-                    // アバター不在なので変種インデックスは無視。
-                    WriteableBitmap RunNoAvatar(ImageAdjustment.ColorAdjustments adj, double toneAmt, double leakAmt, int _) =>
-                        ImageAdjustment.CompositeOverlayOntoPhoto(
-                            renderPhotoBuffer, adj,
-                            grainAmount: snap.Finish.GrainAmount, vignetteAmount: snap.Finish.VignetteAmount,
-                            photoBlurAmount: effectivePhotoBlurAmountNoAvatar, photoBlurScale: photoOnlyScale,
-                            softnessAmount: snap.Finish.SoftnessAmount, sharpnessAmount: snap.Finish.SharpnessAmount, finishDetailScale: photoOnlyScale,
-                            fadeAmount: snap.Finish.FadeAmount, glowAmount: snap.Finish.GlowAmount, glowScale: photoOnlyScale,
-                            chromaticAberrationAmount: snap.Finish.ChromaticAberrationAmount, colorBleedAmount: snap.Finish.ColorBleedAmount,
-                            scanlineAmount: snap.Finish.ScanlineAmount, vhsScale: photoOnlyScale,
-                            clarityAmount: snap.Finish.ClarityAmount, clarityScale: photoOnlyScale,
-                            lightLeakAmount: leakAmt, lightLeakAngle: snap.Finish.LightLeakAngle, lightLeakDistance: snap.Finish.LightLeakDistance,
-                            lightLeakColorB: snap.Finish.LightLeakColorB, lightLeakColorG: snap.Finish.LightLeakColorG, lightLeakColorR: snap.Finish.LightLeakColorR,
-                            toneGradientAmount: toneAmt, toneGradientRotation: snap.Finish.ToneGradientRotation,
-                            toneGradientLightR: snap.Finish.ToneGradientLightR, toneGradientLightG: snap.Finish.ToneGradientLightG, toneGradientLightB: snap.Finish.ToneGradientLightB,
-                            toneGradientDarkR: snap.Finish.ToneGradientDarkR, toneGradientDarkG: snap.Finish.ToneGradientDarkG, toneGradientDarkB: snap.Finish.ToneGradientDarkB,
-                            skinWbAmount: snap.Finish.SkinWbAmount, skinWbR: snap.Finish.SkinWbR, skinWbG: snap.Finish.SkinWbG, skinWbB: snap.Finish.SkinWbB);
+                    WriteableBitmap Grade(ImageAdjustment.PixelBuffer decaledPhoto, double photoBlurAmount)
+                    {
+                        // アバター不在なので変種インデックスは無視。
+                        WriteableBitmap RunNoAvatar(ImageAdjustment.ColorAdjustments adj, double toneAmt, double leakAmt, int _) =>
+                            ImageAdjustment.CompositeOverlayOntoPhoto(
+                                decaledPhoto, adj,
+                                grainAmount: snap.Finish.GrainAmount, vignetteAmount: snap.Finish.VignetteAmount,
+                                photoBlurAmount: photoBlurAmount, photoBlurScale: photoOnlyScale,
+                                softnessAmount: snap.Finish.SoftnessAmount, sharpnessAmount: snap.Finish.SharpnessAmount, finishDetailScale: photoOnlyScale,
+                                fadeAmount: snap.Finish.FadeAmount, glowAmount: snap.Finish.GlowAmount, glowScale: photoOnlyScale,
+                                chromaticAberrationAmount: snap.Finish.ChromaticAberrationAmount, colorBleedAmount: snap.Finish.ColorBleedAmount,
+                                scanlineAmount: snap.Finish.ScanlineAmount, vhsScale: photoOnlyScale,
+                                clarityAmount: snap.Finish.ClarityAmount, clarityScale: photoOnlyScale,
+                                lightLeakAmount: leakAmt, lightLeakAngle: snap.Finish.LightLeakAngle, lightLeakDistance: snap.Finish.LightLeakDistance,
+                                lightLeakColorB: snap.Finish.LightLeakColorB, lightLeakColorG: snap.Finish.LightLeakColorG, lightLeakColorR: snap.Finish.LightLeakColorR,
+                                toneGradientAmount: toneAmt, toneGradientRotation: snap.Finish.ToneGradientRotation,
+                                toneGradientLightR: snap.Finish.ToneGradientLightR, toneGradientLightG: snap.Finish.ToneGradientLightG, toneGradientLightB: snap.Finish.ToneGradientLightB,
+                                toneGradientDarkR: snap.Finish.ToneGradientDarkR, toneGradientDarkG: snap.Finish.ToneGradientDarkG, toneGradientDarkB: snap.Finish.ToneGradientDarkB,
+                                skinWbAmount: snap.Finish.SkinWbAmount, skinWbR: snap.Finish.SkinWbR, skinWbG: snap.Finish.SkinWbG, skinWbB: snap.Finish.SkinWbB);
 
-                    var result = maskPlanNoAvatar.Count == 0
-                        ? RunNoAvatar(photoAdjustments, snap.Finish.ToneGradientAmount, snap.Finish.LightLeakAmount, 0)
-                        : BlendMasked(RunNoAvatar, photoAdjustments, snap.Finish.ToneGradientAmount, snap.Finish.LightLeakAmount,
-                            maskPlanNoAvatar, new int[maskPlanNoAvatar.Count],
-                            maskCropNoAvatar.Left, maskCropNoAvatar.Top, maskCropNoAvatar.Width, maskCropNoAvatar.Height, photoOnlyScale);
-                    depthSource = result;
-                    result = ApplyDepthBlurToComposite(result, photoOnlyScale, avatar: null);
-                    result = ApplyInFrontOfAvatarDecals(result, frontDecalsNoAvatar, photoOnlyScale);
+                        return maskPlanNoAvatar.Count == 0
+                            ? RunNoAvatar(photoAdjustments, snap.Finish.ToneGradientAmount, snap.Finish.LightLeakAmount, 0)
+                            : BlendMasked(RunNoAvatar, photoAdjustments, snap.Finish.ToneGradientAmount, snap.Finish.LightLeakAmount,
+                                maskPlanNoAvatar, new int[maskPlanNoAvatar.Count],
+                                maskCropNoAvatar.Left, maskCropNoAvatar.Top, maskCropNoAvatar.Width, maskCropNoAvatar.Height, photoOnlyScale);
+                    }
+
+                    (var result, depthSource) = ComposeWithDepthBlur(Grade, renderPhotoBuffer, snap.PhotoLook.PhotoBlurAmount,
+                        behindDecalsNoAvatar, frontDecalsNoAvatar, snap.DepthBlur.DepthBlurEnabled, photoOnlyScale, avatar: null);
                     return cropAdjusting ? result : ImageAdjustment.CropToAspect(result, snap.CanvasCrop.CanvasAspectRatio, snap.CanvasCrop.CanvasCropOffsetX, snap.CanvasCrop.CanvasCropOffsetY, snap.CanvasCrop.CanvasCropWidthPercent, snap.CanvasCrop.CanvasCropHeightPercent);
                 });
             }
@@ -4249,8 +4250,6 @@ public partial class ControlPanelWindow : Window
 
         var fullPhotoAdjustments = PhotoAdjustments;
         var fullSnap = CaptureCompositeSnapshot();
-        scaledPhotoBuffer = ApplyBehindAvatarDecals(scaledPhotoBuffer, behindDecals, previewScale, fullSnap.PhotoLook.PhotoBlurAmount, previewScale);
-        double effectivePhotoBlurAmount = EffectivePhotoBlurAmount(fullSnap.PhotoLook.PhotoBlurAmount, behindDecals);
         var maskPlan = BuildMaskPlan();
         var maskCrop = GetCanvasCropRect(photoBuffer.Width, photoBuffer.Height);
 
@@ -4299,33 +4298,36 @@ public partial class ControlPanelWindow : Window
             if (token != _compositeRenderToken) return; // ゲート待ちの間に新しいレンダーに置き換わった
             afterComposite = await Task.Run(() =>
             {
-                WriteableBitmap RunAvatar(ImageAdjustment.ColorAdjustments adj, double toneAmt, double leakAmt, int variantIdx) =>
-                    ImageAdjustment.CompositeOverlayOntoPhoto(
-                        scaledPhotoBuffer, adj,
-                        overlayVariantArr[variantIdx], overlayStride, overlayWidth, overlayHeight, overlayLeft, overlayTop,
-                        fullSnap.Finish.GrainAmount, fullSnap.Finish.VignetteAmount, effectivePhotoBlurAmount, previewScale,
-                        fullSnap.Finish.SoftnessAmount, fullSnap.Finish.SharpnessAmount, previewScale,
-                        fullSnap.Finish.FadeAmount, fullSnap.Finish.GlowAmount, previewScale,
-                        fullSnap.Finish.ChromaticAberrationAmount, fullSnap.Finish.ColorBleedAmount, fullSnap.Finish.ScanlineAmount, previewScale,
-                        fullSnap.Finish.ClarityAmount, previewScale, leakAmt, fullSnap.Finish.LightLeakAngle, fullSnap.Finish.LightLeakDistance,
-                        fullSnap.Finish.LightLeakColorB, fullSnap.Finish.LightLeakColorG, fullSnap.Finish.LightLeakColorR,
-                        toneAmt, fullSnap.Finish.ToneGradientRotation,
-                        fullSnap.Finish.ToneGradientLightR, fullSnap.Finish.ToneGradientLightG, fullSnap.Finish.ToneGradientLightB,
-                        fullSnap.Finish.ToneGradientDarkR, fullSnap.Finish.ToneGradientDarkG, fullSnap.Finish.ToneGradientDarkB,
-                        fullSnap.DropShadow.DropShadowAmount, fullSnap.DropShadow.DropShadowDirection, fullSnap.DropShadow.DropShadowDistance, fullSnap.DropShadow.DropShadowBlur,
-                        fullSnap.DropShadow.DropShadowColorB, fullSnap.DropShadow.DropShadowColorG, fullSnap.DropShadow.DropShadowColorR, previewScale,
-                        // トーン風(ハーフトーン)UIは削除済み: 常時オフのプレーンな影のみ。
-                        false, 8, fullSnap.DropShadow.DropShadowBlendMode,
-                        skinWbAmount: fullSnap.Finish.SkinWbAmount, skinWbR: fullSnap.Finish.SkinWbR,
-                        skinWbG: fullSnap.Finish.SkinWbG, skinWbB: fullSnap.Finish.SkinWbB);
+                WriteableBitmap Grade(ImageAdjustment.PixelBuffer decaledPhoto, double photoBlurAmount)
+                {
+                    WriteableBitmap RunAvatar(ImageAdjustment.ColorAdjustments adj, double toneAmt, double leakAmt, int variantIdx) =>
+                        ImageAdjustment.CompositeOverlayOntoPhoto(
+                            decaledPhoto, adj,
+                            overlayVariantArr[variantIdx], overlayStride, overlayWidth, overlayHeight, overlayLeft, overlayTop,
+                            fullSnap.Finish.GrainAmount, fullSnap.Finish.VignetteAmount, photoBlurAmount, previewScale,
+                            fullSnap.Finish.SoftnessAmount, fullSnap.Finish.SharpnessAmount, previewScale,
+                            fullSnap.Finish.FadeAmount, fullSnap.Finish.GlowAmount, previewScale,
+                            fullSnap.Finish.ChromaticAberrationAmount, fullSnap.Finish.ColorBleedAmount, fullSnap.Finish.ScanlineAmount, previewScale,
+                            fullSnap.Finish.ClarityAmount, previewScale, leakAmt, fullSnap.Finish.LightLeakAngle, fullSnap.Finish.LightLeakDistance,
+                            fullSnap.Finish.LightLeakColorB, fullSnap.Finish.LightLeakColorG, fullSnap.Finish.LightLeakColorR,
+                            toneAmt, fullSnap.Finish.ToneGradientRotation,
+                            fullSnap.Finish.ToneGradientLightR, fullSnap.Finish.ToneGradientLightG, fullSnap.Finish.ToneGradientLightB,
+                            fullSnap.Finish.ToneGradientDarkR, fullSnap.Finish.ToneGradientDarkG, fullSnap.Finish.ToneGradientDarkB,
+                            fullSnap.DropShadow.DropShadowAmount, fullSnap.DropShadow.DropShadowDirection, fullSnap.DropShadow.DropShadowDistance, fullSnap.DropShadow.DropShadowBlur,
+                            fullSnap.DropShadow.DropShadowColorB, fullSnap.DropShadow.DropShadowColorG, fullSnap.DropShadow.DropShadowColorR, previewScale,
+                            // トーン風(ハーフトーン)UIは削除済み: 常時オフのプレーンな影のみ。
+                            false, 8, fullSnap.DropShadow.DropShadowBlendMode,
+                            skinWbAmount: fullSnap.Finish.SkinWbAmount, skinWbR: fullSnap.Finish.SkinWbR,
+                            skinWbG: fullSnap.Finish.SkinWbG, skinWbB: fullSnap.Finish.SkinWbB);
 
-                var result = maskPlan.Count == 0
-                    ? RunAvatar(fullPhotoAdjustments, fullSnap.Finish.ToneGradientAmount, fullSnap.Finish.LightLeakAmount, 0)
-                    : BlendMasked(RunAvatar, fullPhotoAdjustments, fullSnap.Finish.ToneGradientAmount, fullSnap.Finish.LightLeakAmount,
-                        maskPlan, variantIndexPerGroup, maskCrop.Left, maskCrop.Top, maskCrop.Width, maskCrop.Height, previewScale);
-                depthSource = result;
-                result = ApplyDepthBlurToComposite(result, previewScale, avatarAlpha);
-                result = ApplyInFrontOfAvatarDecals(result, frontDecals, previewScale);
+                    return maskPlan.Count == 0
+                        ? RunAvatar(fullPhotoAdjustments, fullSnap.Finish.ToneGradientAmount, fullSnap.Finish.LightLeakAmount, 0)
+                        : BlendMasked(RunAvatar, fullPhotoAdjustments, fullSnap.Finish.ToneGradientAmount, fullSnap.Finish.LightLeakAmount,
+                            maskPlan, variantIndexPerGroup, maskCrop.Left, maskCrop.Top, maskCrop.Width, maskCrop.Height, previewScale);
+                }
+
+                (var result, depthSource) = ComposeWithDepthBlur(Grade, scaledPhotoBuffer, fullSnap.PhotoLook.PhotoBlurAmount,
+                    behindDecals, frontDecals, fullSnap.DepthBlur.DepthBlurEnabled, previewScale, avatarAlpha);
                 return cropAdjusting ? result : ImageAdjustment.CropToAspect(result, fullSnap.CanvasCrop.CanvasAspectRatio, fullSnap.CanvasCrop.CanvasCropOffsetX, fullSnap.CanvasCrop.CanvasCropOffsetY, fullSnap.CanvasCrop.CanvasCropWidthPercent, fullSnap.CanvasCrop.CanvasCropHeightPercent);
             });
         }
@@ -6707,7 +6709,7 @@ public partial class ControlPanelWindow : Window
     //      そのピクセルをサンプルして押した行に適用する。サンプル元はアプリ内の
     //      プレビュー画像のみ(画面全体ではない)── OS の画面キャプチャ権限が不要。 ----
 
-    private enum ColorPickTarget { None, DropShadow, LightLeak, AvatarTint, PhotoTint, ToneGradientLight, ToneGradientDark, BlankCanvas, BlankCanvas2, ShapeDecal, SkinWb, DepthFocus }
+    private enum ColorPickTarget { None, DropShadow, LightLeak, AvatarTint, PhotoTint, ToneGradientLight, ToneGradientDark, BlankCanvas, BlankCanvas2, ShapeDecal, DecalOutline, SkinWb, DepthFocus }
 
     private ColorPickTarget _colorPickTarget = ColorPickTarget.None;
 
@@ -6802,6 +6804,7 @@ public partial class ControlPanelWindow : Window
             case ColorPickTarget.BlankCanvas: SetBlankCanvasColor(r, g, b); break;
             case ColorPickTarget.BlankCanvas2: SetBlankCanvasColor2(r, g, b); break;
             case ColorPickTarget.ShapeDecal: SetShapeDecalColor(r, g, b); break;
+            case ColorPickTarget.DecalOutline: SetDecalOutlineColor(r, g, b); break;
             case ColorPickTarget.SkinWb: SetSkinWb(r, g, b); break;
         }
         _undo.CommitChange();

@@ -101,6 +101,107 @@ public partial class ControlPanelWindow
         return result;
     }
 
+    /// <summary>仕上げの済んだ合成に、被写界深度と、アバターより手前のデカールを加える。
+    /// 被写界深度をかけるデカールとかけないデカールが混ざっているときだけ、
+    /// 「かけるデカールだけの絵」をぼかしてから、かけないデカールをくっきり戻す。
+    ///   A = ぼかした絵、C = ぼかす前の同じ絵、B = 全デカールを載せたぼかす前の絵、
+    ///   d = かけないデカールが見えている割合 として、B + (1 - d)(A - C)。
+    /// d = 1 なら B(くっきり)、d = 0 なら A になり、半透明のデカール越しの背景はぼけたまま。
+    /// 色調や粒子などの仕上げは B に入っているので、デカールだけ浮くことがない。
+    /// <paramref name="grade"/> は、アバターの後ろのデカールを載せた写真から仕上げ済みの合成を作る。
+    /// 戻り値の Source は深度推定の入力(かけないデカールは写っていない)。</summary>
+    private (WriteableBitmap Result, WriteableBitmap Source) ComposeWithDepthBlur(
+        Func<ImageAdjustment.PixelBuffer, double, WriteableBitmap> grade, ImageAdjustment.PixelBuffer photo, double photoBlur,
+        List<DecalRenderEntry> behind, List<DecalRenderEntry> front, bool depthBlurOn, double scale, AvatarAlpha? avatar)
+    {
+        bool sharpBehind = depthBlurOn && behind.Any(d => !d.DepthBlur);
+        bool softFront = depthBlurOn && front.Any(d => d.DepthBlur);
+        if (!sharpBehind && !softFront)
+        {
+            var source = grade(ApplyBehindAvatarDecals(photo, behind, scale, photoBlur, scale), EffectivePhotoBlurAmount(photoBlur, behind));
+            return (ApplyInFrontOfAvatarDecals(ApplyDepthBlurToComposite(source, scale, avatar), front, scale), source);
+        }
+
+        if (sharpBehind && photoBlur > 0)
+        {
+            // 背景ぼかしは先に1回だけ済ませる(2枚の絵でぼけ方がわずかでも違うと差が輪郭に出る)。
+            photo = photo with { Pixels = (byte[])photo.Pixels.Clone() };
+            ImageAdjustment.ApplyPhotoBlurInPlace(photo, photoBlur, scale);
+            photoBlur = 0;
+        }
+        WriteableBitmap Graded(List<DecalRenderEntry> decals) =>
+            grade(ApplyBehindAvatarDecals(photo, decals, scale, photoBlur, scale), EffectivePhotoBlurAmount(photoBlur, decals));
+
+        var softSource = Graded(behind.Where(d => d.DepthBlur).ToList());
+        var all = ApplyInFrontOfAvatarDecals(sharpBehind ? Graded(behind) : softSource, front, scale);
+        var before = ApplyInFrontOfAvatarDecals(softSource, front.Where(d => d.DepthBlur).ToList(), scale);
+        var blurred = ApplyDepthBlurToComposite(before, scale, avatar);
+        if (ReferenceEquals(blurred, before)) return (all, softSource); // 深度が未計算、または強さ 0
+
+        int w = all.PixelWidth, h = all.PixelHeight, stride = w * 4;
+        byte[] Read(WriteableBitmap image)
+        {
+            var px = new byte[stride * h];
+            image.CopyPixels(px, stride, 0);
+            return px;
+        }
+        byte[] a = Read(blurred), b = Read(all), c = Read(before);
+        var sharp = SharpDecalCoverage(behind, front, w, h, scale, avatar);
+        System.Threading.Tasks.Parallel.For(0, h, y =>
+        {
+            for (int i = y * stride, end = i + stride; i < end; i += 4)
+            {
+                int soft = 255 - sharp[i + 3];
+                for (int ch = 0; ch < 3; ch++)
+                    b[i + ch] = (byte)Math.Clamp(b[i + ch] + (int)Math.Round((a[i + ch] - c[i + ch]) * soft / 255.0), 0, 255);
+            }
+        });
+        var result = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
+        result.WritePixels(new Int32Rect(0, 0, w, h), b, stride, 0);
+        result.Freeze();
+        return (result, softSource);
+    }
+
+    /// <summary>被写界深度をかけないデカールが見えている割合(アルファ)。上に重なった
+    /// アバターや、かけるデカールの分は減らす。</summary>
+    private static byte[] SharpDecalCoverage(List<DecalRenderEntry> behind, List<DecalRenderEntry> front, int w, int h, double scale, AvatarAlpha? avatar)
+    {
+        int stride = w * 4;
+        var cover = new ImageAdjustment.PixelBuffer(new byte[stride * h], w, h, stride);
+        bool any = false;
+        void Add(List<DecalRenderEntry> decals)
+        {
+            foreach (var decal in decals)
+            {
+                if (!decal.DepthBlur) { DrawDecal(cover, decal, scale); any = true; }
+                else if (any)
+                {
+                    var over = new ImageAdjustment.PixelBuffer(new byte[stride * h], w, h, stride);
+                    DrawDecal(over, decal, scale);
+                    System.Threading.Tasks.Parallel.For(0, h, y =>
+                    {
+                        for (int i = y * stride + 3; i < (y + 1) * stride; i += 4)
+                            if (over.Pixels[i] > 0) cover.Pixels[i] = (byte)(cover.Pixels[i] * (255 - over.Pixels[i]) / 255);
+                    });
+                }
+            }
+        }
+        Add(behind);
+        if (any && avatar is { } av)
+        {
+            System.Threading.Tasks.Parallel.For(Math.Max(0, av.Top), Math.Max(0, Math.Min(h, av.Top + av.Height)), y =>
+            {
+                for (int x = Math.Max(0, av.Left); x < Math.Min(w, av.Left + av.Width); x++)
+                {
+                    int alpha = av.Pixels[(y - av.Top) * av.Stride + (x - av.Left) * 4 + 3], i = y * stride + x * 4 + 3;
+                    cover.Pixels[i] = (byte)(cover.Pixels[i] * (255 - alpha) / 255);
+                }
+            });
+        }
+        Add(front);
+        return cover.Pixels;
+    }
+
     /// <summary>プレビューに出ている範囲を深度マップ上の割合(0..1)で返す。深度マップは
     /// 常に切り抜き前の写真全体を覆うので、切り抜き表示中はその一部になる。</summary>
     private (double U, double V, double W, double H) DepthViewRect()
@@ -347,6 +448,7 @@ public partial class ControlPanelWindow
         _suppressEventsDepth++;
         DepthBlurEnableButtonText.Text = _depthBlurEnabled ? "オン" : "オフ";
         DepthBlurBody.IsEnabled = _depthBlurEnabled;
+        UpdateDecalDepthRow();
         DepthBlurBody.Opacity = _depthBlurEnabled ? 1.0 : 0.5;
         DepthComputeButton.IsEnabled = !_depthComputing && _photoPixelBuffer is not null;
         DepthModelNoticeText.Visibility = (!_depthComputing && !DepthModel.IsAvailable())

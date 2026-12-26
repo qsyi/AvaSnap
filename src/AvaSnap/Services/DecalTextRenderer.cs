@@ -14,7 +14,7 @@ namespace AvaSnap.Services;
 /// <paramref name="LetterSpacing"/> は文字の大きさに対する%。</summary>
 public sealed record DecalText(string Text, string Name = "", string Font = "", double TailAngle = 240, double TailWidth = 30,
     double TailLength = 100, double Roundness = 50, double WindowOpacity = 100, double Shade = 85,
-    double LineSpacing = 100, double LetterSpacing = 0);
+    double LineSpacing = 100, double LetterSpacing = 0, int? OutlineRgb = null);
 
 /// <summary>ギャルゲー風のメッセージ窓・吹き出し・選択肢・文字だけを描く。寸法は全て
 /// 文字の大きさ(u)に対する比で、u は箱の幅に対する割合で決まるので、どの解像度で焼いても
@@ -24,6 +24,11 @@ public static class DecalTextRenderer
     private static readonly Uri AppUri = new("pack://application:,,,/");
     private const string BundledFont = "./Fonts/#Zen Maru Gothic Medium";
     private static readonly Color Dark = Color.FromRgb(0x2B, 0x2B, 0x33);
+
+    /// <summary>「文字だけ」のフチの色。選んでいなければ、文字が読める方の白か黒。</summary>
+    public static Color OutlineColor(DecalText text, Color textColor) =>
+        text.OutlineRgb is { } rgb ? Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)
+        : IsLight(textColor) ? Dark : Colors.White;
 
     /// <summary>このPCに無いフォントや、そのフォントに無い文字は同梱の丸ゴシックで描く。</summary>
     public static FontFamily ResolveFont(string name) =>
@@ -482,7 +487,7 @@ public static class DecalTextRenderer
             var ft = PlainText(text, size, Brushes.White);
             var glyphs = ft.Outline(new Point((w - ft.Width) / 2, (h - ft.Height) / 2));
             if (outline > 0.05)
-                dc.DrawGeometry(null, Line(Solid(IsLight(color) ? Dark : Colors.White), 2 * size * outline / 100), glyphs);
+                dc.DrawGeometry(null, Line(Solid(OutlineColor(text, color)), 2 * size * outline / 100), glyphs);
             dc.DrawGeometry(Solid(color), null, glyphs);
         }
     }

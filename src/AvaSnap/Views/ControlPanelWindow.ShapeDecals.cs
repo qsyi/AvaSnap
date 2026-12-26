@@ -175,14 +175,13 @@ public partial class ControlPanelWindow
             ShapeDecalPanel.Visibility = Visibility.Visible;
 
             _suppressEventsDepth++;
-            SyncShapeDecalColorUI(decal.ShapeColor.R, decal.ShapeColor.G, decal.ShapeColor.B);
+            SyncShapeDecalColorUI(decal);
             var spec = DecalShapes.Spec(decal.Shape);
             ShapeDecalAmountLabel.Text = spec.AmountLabel;
             ShapeDecalStrokeSlider.Minimum = spec.AmountMin;
             ShapeDecalStrokeSlider.Maximum = spec.AmountMax;
             ShapeDecalStrokeSlider.Value = decal.ShapeStrokePercent;
             _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
-            ShapeDecalColorSwatch.Background = new SolidColorBrush(decal.ShapeColor);
             UpdateDecalTextPanel(decal, spec);
             UpdateDecalKnobRows(decal);
             // 位置確定前に色/太さを触れるよう、パネルを表示したら見える位置まで
@@ -209,19 +208,28 @@ public partial class ControlPanelWindow
     private double _shapeDecalHue, _shapeDecalSat;
     private bool _isDraggingShapeDecalColorWheel;
 
-    private void ShapeDecalColorButton_Click(object sender, RoutedEventArgs e)
+    private bool _shapeColorPopupIsOutline; // 色選びのポップアップが、図形の色ではなくフチの色を選んでいる
+
+    private void ShapeDecalColorButton_Click(object sender, RoutedEventArgs e) => OpenShapeColorPopup(outline: false);
+    private void DecalOutlineColorButton_Click(object sender, RoutedEventArgs e) => OpenShapeColorPopup(outline: true);
+
+    private void OpenShapeColorPopup(bool outline)
     {
+        _shapeColorPopupIsOutline = outline;
+        ShapeDecalColorPopupTitle.Text = outline ? "フチの色" : "色";
+        ShapeDecalColorPopup.PlacementTarget = outline ? DecalOutlineColorButton : ShapeDecalColorButton;
         ShapeDecalColorWheel.Source = GetColorWheelBitmap();
         if (_placingDecal is { IsFrame: true } decal)
         {
             _suppressEventsDepth++;
-            SyncShapeDecalColorUI(decal.ShapeColor.R, decal.ShapeColor.G, decal.ShapeColor.B);
+            SyncShapeDecalColorUI(decal);
             _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
         }
         ShapeDecalColorPopup.IsOpen = true;
     }
 
     private void ShapeDecalColorEyedropperButton_Click(object sender, RoutedEventArgs e) => BeginColorPick(ColorPickTarget.ShapeDecal);
+    private void DecalOutlineColorEyedropperButton_Click(object sender, RoutedEventArgs e) => BeginColorPick(ColorPickTarget.DecalOutline);
 
     private void ShapeDecalColorWheel_MouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -256,14 +264,14 @@ public partial class ControlPanelWindow
         _shapeDecalHue = (Math.Atan2(dy, dx) * 180.0 / Math.PI + 360) % 360;
         _shapeDecalSat = Math.Clamp(dist, 0, 1);
         var (r, g, b) = HsvToRgb(_shapeDecalHue, _shapeDecalSat, ShapeDecalColorValueSlider.Value / 100.0);
-        SetShapeDecalColor(r, g, b);
+        SetPopupColor(r, g, b);
     }
 
     private void ShapeDecalColorValueSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressEvents) return;
         var (r, g, b) = HsvToRgb(_shapeDecalHue, _shapeDecalSat, ShapeDecalColorValueSlider.Value / 100.0);
-        SetShapeDecalColor(r, g, b);
+        SetPopupColor(r, g, b);
     }
 
     private void ShapeDecalColorHexBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -278,32 +286,67 @@ public partial class ControlPanelWindow
         if (((FrameworkElement)sender).Tag is not string hex) return;
         if (!TryParseHexColor(hex, out var r, out var g, out var b)) return;
         _undo.BeginChange();
-        SetShapeDecalColor(r, g, b);
+        SetPopupColor(r, g, b);
         _undo.CommitChange();
     }
 
-    private void SyncShapeDecalColorUI(byte r, byte g, byte b)
+    private void DecalOutlineColorHexBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        var (h, s, v) = RgbToHsv(r, g, b);
+        if (_suppressEvents) return;
+        if (!TryParseHexColor(DecalOutlineColorHexBox.Text, out var r, out var g, out var b)) return;
+        SetDecalOutlineColor(r, g, b);
+    }
+
+    /// <summary>色とフチの色の行、それと色選びのポップアップを、デカールの今の色に合わせる。</summary>
+    private void SyncShapeDecalColorUI(DecalLayer decal)
+    {
+        var color = decal.ShapeColor;
+        ShapeDecalColorSwatch.Background = new SolidColorBrush(color);
+        ShapeDecalColorHexBox.Text = ToHexColor(color.R, color.G, color.B);
+
+        bool hasOutline = decal is { Shape: DecalShape.TextOnly, Text: not null };
+        DecalOutlineColorRow.Visibility = hasOutline ? Visibility.Visible : Visibility.Collapsed;
+        if (hasOutline)
+        {
+            var outline = DecalTextRenderer.OutlineColor(decal.Text!, color);
+            DecalOutlineColorSwatch.Background = new SolidColorBrush(outline);
+            DecalOutlineColorHexBox.Text = ToHexColor(outline.R, outline.G, outline.B);
+            if (_shapeColorPopupIsOutline) color = outline;
+        }
+
+        var (h, s, v) = RgbToHsv(color.R, color.G, color.B);
         _shapeDecalSat = s;
         if (s > 0.001) _shapeDecalHue = h;
-
         ShapeDecalColorValueSlider.Value = v * 100;
         PositionColorWheelCursor(ShapeDecalColorWheelCursor, _shapeDecalHue, _shapeDecalSat);
-        ShapeDecalColorPreviewLarge.Background = new SolidColorBrush(Color.FromRgb(r, g, b));
-        ShapeDecalColorHexBox.Text = ToHexColor(r, g, b);
+        ShapeDecalColorPreviewLarge.Background = new SolidColorBrush(color);
+    }
+
+    private void SetPopupColor(byte r, byte g, byte b)
+    {
+        if (_shapeColorPopupIsOutline) SetDecalOutlineColor(r, g, b);
+        else SetShapeDecalColor(r, g, b);
     }
 
     private void SetShapeDecalColor(byte r, byte g, byte b)
     {
         if (_placingDecal is not { IsFrame: true } decal) return;
         decal.ShapeColor = Color.FromRgb(r, g, b);
+        RefreshDecalColor(decal);
+    }
 
+    private void SetDecalOutlineColor(byte r, byte g, byte b)
+    {
+        if (_placingDecal is not { Shape: DecalShape.TextOnly, Text: { } text } decal) return;
+        decal.Text = text with { OutlineRgb = r << 16 | g << 8 | b };
+        RefreshDecalColor(decal);
+    }
+
+    private void RefreshDecalColor(DecalLayer decal)
+    {
         _suppressEventsDepth++;
-        SyncShapeDecalColorUI(r, g, b);
+        SyncShapeDecalColorUI(decal);
         _suppressEventsDepth = Math.Max(0, _suppressEventsDepth - 1);
-
-        ShapeDecalColorSwatch.Background = new SolidColorBrush(decal.ShapeColor);
         RerasterizeShapeDecal(decal);
     }
 

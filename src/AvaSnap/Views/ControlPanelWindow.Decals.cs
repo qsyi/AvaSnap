@@ -26,7 +26,7 @@ public sealed record DecalEntrySnapshot(
     bool IsFrame, byte ColorR, byte ColorG, byte ColorB, double StrokePercent,
     double Opacity,
     string? SourcePath = null, DecalShape Shape = DecalShape.Frame, DecalText? Text = null, DecalFade? Fade = null,
-    DecalStyle? Style = null, DecalEffects? Effects = null);
+    DecalStyle? Style = null, DecalEffects? Effects = null, bool DepthBlur = false);
 
 // ---- デカール: ステッカー的な追加画像 + 写真の縁取り用の枠線。位置/サイズ/回転は
 //      アバター配置モードと同じ移動+リサイズハンドル+回転ギズモ。レイヤー順は
@@ -58,6 +58,7 @@ public partial class ControlPanelWindow
         public DecalStyle Style = new(); // 図形の細かい形と散らし方
         public DecalParams Params => new(Text, Fade, Style);
         public DecalEffects Effects = DecalEffects.None; // 影・フチなど。画像デカールにも効く
+        public bool DepthBlur; // 被写界深度のぼかしを受けるか
         /// <summary>キャンバスの外へ出さない図形(写真の縁取り)か。</summary>
         public bool StaysInCanvas => IsFrame && DecalShapes.Spec(Shape).StaysInCanvas;
         /// <summary>辺ハンドルで縦横を別々に伸ばせる図形か。</summary>
@@ -229,7 +230,7 @@ public partial class ControlPanelWindow
                 isShape ? null : l.Thumbnail,
                 l.X, l.Y, l.Width, l.Height, l.Rotation,
                 l.IsFrame, l.ShapeColor.R, l.ShapeColor.G, l.ShapeColor.B, l.ShapeStrokePercent,
-                l.Opacity, l.SourcePath, l.Shape, l.Text, l.Fade, l.Style, l.Effects);
+                l.Opacity, l.SourcePath, l.Shape, l.Text, l.Fade, l.Style, l.Effects, l.DepthBlur);
         }).ToArray());
 
     /// <summary>スナップショット1エントリから DecalLayer を再構築する。枠線は
@@ -262,6 +263,7 @@ public partial class ControlPanelWindow
             Fade = e.Fade,
             Style = e.Style ?? new DecalStyle(),
             Effects = e.Effects ?? DecalEffects.None,
+            DepthBlur = e.DepthBlur,
             SourcePath = e.SourcePath, // 落とすと次の自動保存でデカールがプロジェクトから消える
             ShapeColor = color,
             ShapeStrokePercent = e.StrokePercent,
@@ -887,7 +889,7 @@ public partial class ControlPanelWindow
     //      競合し得る。 ----
 
     private readonly record struct DecalRenderEntry(ImageAdjustment.PixelBuffer Pixels, double X, double Y, double Width, double Height, double Rotation, double Opacity,
-        DecalEffects Effects, DecalShape? Shape, DecalCopy[] Copies);
+        DecalEffects Effects, DecalShape? Shape, DecalCopy[] Copies, bool DepthBlur);
 
     /// <summary>散らした1個ぶん。元のデカールの中心からのずれ(写真ピクセル空間)、大きさの比、傾き。</summary>
     private readonly record struct DecalCopy(double Dx, double Dy, double Scale, double Rotation);
@@ -940,7 +942,8 @@ public partial class ControlPanelWindow
         }
         return new DecalRenderEntry(pixels, l.X, l.Y, l.Width, l.Height, l.Rotation, l.Opacity,
             l.Effects, l.IsFrame ? l.Shape : null,
-            _photoPixelBuffer is { } photo ? ScatterCopies(l, photo.Width, photo.Height) : []);
+            _photoPixelBuffer is { } photo ? ScatterCopies(l, photo.Width, photo.Height) : [],
+            l.DepthBlur);
     }
 
     private static ImageAdjustment.PixelBuffer EnsureFrameRenderBuffer(DecalLayer d, int outW, int outH)
